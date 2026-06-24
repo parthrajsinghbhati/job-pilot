@@ -1,38 +1,39 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { primaryClient as llmClient } from '../services/llmService';
+import { AuthRequest } from '../middleware/authMiddleware';
+import { logger } from '../utils/logger';
 import { z } from 'zod';
-const pdfParse = require('pdf-parse');
 
 const ResumeSchema = z.object({
-  name: z.string().default('N/A'),
-  email: z.string().default('N/A'),
-  phone: z.string().default('N/A'),
-  location: z.string().default('N/A'),
-  summary: z.string().default('N/A'),
-  skills: z.array(z.string()).default([]),
+  name: z.string().nullish().transform(v => v ?? 'N/A'),
+  email: z.string().nullish().transform(v => v ?? 'N/A'),
+  phone: z.string().nullish().transform(v => v ?? 'N/A'),
+  location: z.string().nullish().transform(v => v ?? 'N/A'),
+  summary: z.string().nullish().transform(v => v ?? 'N/A'),
+  skills: z.array(z.string()).nullish().transform(v => v ?? []),
   experience: z.array(z.object({
-    job_title: z.string().default('N/A'),
-    company: z.string().default('N/A'),
-    start_date: z.string().default('N/A'),
-    end_date: z.string().default('N/A'),
-    location: z.string().default('N/A'),
-    description: z.string().default('N/A')
-  })).default([]),
+    job_title: z.string().nullish().transform(v => v ?? 'N/A'),
+    company: z.string().nullish().transform(v => v ?? 'N/A'),
+    start_date: z.string().nullish().transform(v => v ?? 'N/A'),
+    end_date: z.string().nullish().transform(v => v ?? 'N/A'),
+    location: z.string().nullish().transform(v => v ?? 'N/A'),
+    description: z.string().nullish().transform(v => v ?? 'N/A')
+  })).nullish().transform(v => v ?? []),
   education: z.array(z.object({
-    degree: z.string().default('N/A'),
-    institution: z.string().default('N/A'),
-    year: z.string().default('N/A')
-  })).default([]),
+    degree: z.string().nullish().transform(v => v ?? 'N/A'),
+    institution: z.string().nullish().transform(v => v ?? 'N/A'),
+    year: z.string().nullish().transform(v => v ?? 'N/A')
+  })).nullish().transform(v => v ?? []),
   projects: z.array(z.object({
-    name: z.string().default('N/A'),
-    description: z.string().default('N/A'),
-    url: z.string().default('N/A')
-  })).default([])
+    name: z.string().nullish().transform(v => v ?? 'N/A'),
+    description: z.string().nullish().transform(v => v ?? 'N/A'),
+    url: z.string().nullish().transform(v => v ?? 'N/A')
+  })).nullish().transform(v => v ?? [])
 });
 
-export const getBaseResume = async (req: Request, res: Response) => {
-  const user_id = req.params.user_id;
+export const getBaseResume = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
   try {
     const baseResume = await prisma.baseResume.findFirst({
       where: { user_id }
@@ -43,9 +44,10 @@ export const getBaseResume = async (req: Request, res: Response) => {
   }
 };
 
-export const updateBaseResume = async (req: Request, res: Response) => {
-  const { user_id, resume_data } = req.body;
-  
+export const updateBaseResume = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
+  const { resume_data } = req.body;
+
   try {
     const existing = await prisma.baseResume.findFirst({
       where: { user_id }
@@ -72,35 +74,67 @@ export const updateBaseResume = async (req: Request, res: Response) => {
   }
 };
 
-export const uploadAndParseResume = async (req: Request, res: Response) => {
-  const { user_id, fileBase64 } = req.body;
+export const uploadAndParseResume = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
+  const { fileBase64 } = req.body;
 
-  if (!user_id || !fileBase64) {
-    console.error('❌ Missing user_id or fileBase64');
-    return res.status(400).json({ error: 'user_id and fileBase64 are required' });
+  if (!fileBase64) {
+    return res.status(400).json({ error: 'fileBase64 is required' });
   }
 
+  let parser: any = null;
   try {
-    console.log(`📄 Starting PDF parsing for user: ${user_id}`);
+    logger.info({ user_id }, 'Starting PDF resume parsing');
     // 1. Extract text from PDF
     const buffer = Buffer.from(fileBase64, 'base64');
-    console.log(`📦 Buffer created, size: ${buffer.length} bytes`);
-    
+
     const { PDFParse } = require('pdf-parse');
-    const parser = new PDFParse({ data: buffer });
+    parser = new PDFParse({ data: buffer });
     const result = await parser.getText();
     const rawText = result.text;
-    console.log(`📝 Extracted text length: ${rawText?.length || 0}`);
+    logger.debug({ length: rawText?.length || 0 }, 'Extracted resume text');
 
     if (!rawText || rawText.trim().length === 0) {
-      console.error('❌ PDF extraction returned no text');
       return res.status(400).json({ error: 'Could not extract text from PDF' });
     }
 
     // 2. Use LLM to structure the resume
-    console.log('🤖 Sending text to LLM for structuring...');
     const prompt = `
       Extract the professional information from the following raw resume text and return it as a structured JSON object.
+      
+      You MUST return a JSON object matching this exact schema:
+      {
+        "name": "Full name of the candidate",
+        "email": "Email address of the candidate",
+        "phone": "Phone number of the candidate",
+        "location": "City, State or Location of the candidate",
+        "summary": "Brief professional summary",
+        "skills": ["Skill 1", "Skill 2", ...],
+        "experience": [
+          {
+            "job_title": "Job Title",
+            "company": "Company Name",
+            "start_date": "Start Date",
+            "end_date": "End Date or Present",
+            "location": "Location",
+            "description": "Job description and accomplishments"
+          }
+        ],
+        "education": [
+          {
+            "degree": "Degree/Major",
+            "institution": "School/University name",
+            "year": "Graduation year"
+          }
+        ],
+        "projects": [
+          {
+            "name": "Project name",
+            "description": "Project description",
+            "url": "Project URL"
+          }
+        ]
+      }
       
       --- RAW RESUME TEXT ---
       ${rawText}
@@ -112,7 +146,7 @@ export const uploadAndParseResume = async (req: Request, res: Response) => {
       0.1, // Low temperature for consistency
       ResumeSchema
     );
-    console.log('✅ LLM structured data received');
+    logger.info('LLM structured resume data received');
 
     // 3. Save or update BaseResume
     const existing = await prisma.baseResume.findFirst({
@@ -136,7 +170,15 @@ export const uploadAndParseResume = async (req: Request, res: Response) => {
 
     res.json({ baseResume, structuredData });
   } catch (error: any) {
-    console.error('❌ Error parsing PDF resume:', error);
+    logger.error({ err: error }, 'Error parsing PDF resume');
     res.status(500).json({ error: error.message || 'Unknown error during resume parsing' });
+  } finally {
+    if (parser) {
+      try {
+        await parser.destroy();
+      } catch (destroyError) {
+        logger.error({ err: destroyError }, 'Error destroying PDFParse');
+      }
+    }
   }
 };

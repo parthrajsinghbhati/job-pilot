@@ -1,30 +1,52 @@
 import dotenv from 'dotenv';
-import path from 'path';
 
-// Load .env from backend root or higher up if needed
 dotenv.config();
 
 // =================================================================
-// 1. CORE SYSTEM CONFIGURATION (Do Not Modify)
+// 1. CORE SYSTEM CONFIGURATION
 // =================================================================
-export const SUPABASE_URL = process.env.SUPABASE_URL || '';
-export const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-export const SUPABASE_TABLE_NAME = 'jobs';
-export const SUPABASE_CUSTOMIZED_RESUMES_TABLE_NAME = 'customized_resumes';
-export const SUPABASE_STORAGE_BUCKET = 'personalized_resumes';
-export const SUPABASE_RESUME_STORAGE_BUCKET = 'resumes';
-export const SUPABASE_BASE_RESUME_TABLE_NAME = 'base_resume';
-export const BASE_RESUME_PATH = 'resume.json';
 
 // API keys
 export const LLM_API_KEY = process.env.LLM_API_KEY || process.env.GEMINI_API_KEY || process.env.GEMINI_FIRST_API_KEY || process.env.GROQ_API_KEY || '';
+
+// Auth / security
+export const JWT_SECRET = process.env.JWT_SECRET || '';
+export const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+
+// Comma-separated list of allowed origins, e.g. "http://localhost:5173,https://app.example.com".
+// Use "*" to allow all origins (not recommended for production).
+export const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5173';
+
+/**
+ * Validates that all required environment variables are present before the
+ * server starts. Throws (fails fast) when a critical secret is missing.
+ */
+export function validateConfig(): void {
+  const errors: string[] = [];
+
+  if (!JWT_SECRET || JWT_SECRET.length < 16) {
+    errors.push('JWT_SECRET is required and must be at least 16 characters long.');
+  }
+  if (!process.env.DATABASE_URL) {
+    errors.push('DATABASE_URL is required.');
+  }
+  if (!LLM_API_KEY) {
+    errors.push('LLM_API_KEY (or GROQ_API_KEY) is required.');
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
+  }
+}
 
 // =================================================================
 // 2. USER PREFERENCES (Editable)
 // =================================================================
 
 // --- LLM Settings ---
-export const LLM_MODEL = 'llama-3.3-70b-versatile'; // Groq model
+export const LLM_MODEL = 'llama-3.3-70b-versatile'; // resume parse + tailor (quality)
+export const LLM_SCORE_MODEL = 'llama-3.1-8b-instant'; // job scoring (speed)
+export const SCORE_MAX_DESCRIPTION_CHARS = 2500; // trim long JDs to cut LLM latency
 
 // --- Search Configuration ---
 export const LINKEDIN_SEARCH_QUERIES = ["maths lecturer", "statistics lecturer", "maths teacher", "Maths assistant professor", "Maths professor"];
@@ -40,24 +62,30 @@ export const CAREERS_FUTURE_SEARCH_EMPLOYMENT_TYPES = ["Full Time"];
 
 // --- Processing Limits ---
 export const SCRAPING_SOURCES = ["linkedin"]; // "linkedin", "careers_future"
-export const JOBS_TO_SCORE_PER_RUN = 5;
+// Score enough per run that a full scrape gets ranked in a single pass.
+export const JOBS_TO_SCORE_PER_RUN = 30;
+export const SCORE_CONCURRENCY = 8;
+export const SCRAPE_DETAIL_CONCURRENCY = 6;
 export const JOBS_TO_CUSTOMIZE_PER_RUN = 1;
 export const MAX_JOBS_PER_SEARCH: Record<string, number> = {
-  linkedin: 7,
+  linkedin: 10,
   careers_future: 10,
 };
 
 // =================================================================
 // 3. ADVANCED SYSTEM SETTINGS (Modify with Caution)
 // =================================================================
-export const LLM_MAX_RPM = 10;
+// Groq comfortably handles higher RPM than the previous conservative 10.
+export const LLM_MAX_RPM = 30;
 export const LLM_MAX_RETRIES = 3;
-export const LLM_RETRY_BASE_DELAY = 10;
+export const LLM_RETRY_BASE_DELAY = 5;
 export const LLM_DAILY_REQUEST_BUDGET = 0;
-export const LLM_REQUEST_DELAY_SECONDS = 8;
+// Per-request artificial delay. The token-bucket rate limiter already throttles
+// requests, so this is 0 by default to avoid adding seconds to every call.
+export const LLM_REQUEST_DELAY_SECONDS = 0;
 
 export const LINKEDIN_MAX_START = 1;
-export const REQUEST_TIMEOUT = 30000; // in ms for JS
+export const REQUEST_TIMEOUT = 20000; // in ms
 export const MAX_RETRIES = 3;
 export const RETRY_DELAY_SECONDS = 15;
 
