@@ -1,4 +1,15 @@
 import { prisma } from '../lib/prisma';
+import { logger } from './logger';
+
+/**
+ * Builds the normalized dedupe key used to detect the same role posted twice.
+ * Shared by the scraper and the existing-jobs lookup so both sides agree.
+ */
+export function normalizeJobKey(company?: string | null, title?: string | null): string {
+  const c = String(company ?? '').trim().toLowerCase();
+  const t = String(title ?? '').trim().toLowerCase();
+  return `${c}|${t}`;
+}
 
 export async function getExistingJobs(userId?: string): Promise<{ existingIds: Set<string>; existingCompanyTitleKeys: Set<string> }> {
   const existingIds = new Set<string>();
@@ -20,13 +31,11 @@ export async function getExistingJobs(userId?: string): Promise<{ existingIds: S
         existingIds.add(String(item.job_id));
       }
       if (item.company && item.job_title) {
-        const normalizedCompany = String(item.company).trim().toLowerCase();
-        const normalizedTitle = String(item.job_title).trim().toLowerCase();
-        existingCompanyTitleKeys.add(`${normalizedCompany}|${normalizedTitle}`);
+        existingCompanyTitleKeys.add(normalizeJobKey(item.company, item.job_title));
       }
     }
   } catch (error) {
-    console.error('Error fetching existing jobs from Prisma:', error);
+    logger.error({ err: error }, 'Error fetching existing jobs from Prisma');
   }
 
   return { existingIds, existingCompanyTitleKeys };
@@ -46,7 +55,7 @@ export async function saveJobs(jobsData: any[], userId?: string): Promise<void> 
       }
     }
   } catch (error) {
-    console.error('Error upserting jobs:', error);
+    logger.error({ err: error }, 'Error upserting jobs');
   }
 }
 
@@ -60,7 +69,7 @@ export async function updateJobScore(jobId: string, score: number, stage: 'initi
       }
     });
   } catch (error) {
-    console.error(`Error updating job score ${jobId}:`, error);
+    logger.error({ jobId, err: error }, 'Error updating job score');
   }
 }
 
@@ -85,7 +94,7 @@ export async function saveCustomizedResume(resumeData: any, userId?: string): Pr
     });
     return res.id;
   } catch (error) {
-    console.error('Error saving customized resume:', error);
+    logger.error({ err: error }, 'Error saving customized resume');
     return null;
   }
 }
@@ -113,7 +122,7 @@ export async function saveBaseResume(resumeData: any, userId: string): Promise<v
       });
     }
   } catch (error) {
-    console.error('Error saving base resume:', error);
+    logger.error({ err: error }, 'Error saving base resume');
   }
 }
 
@@ -125,7 +134,7 @@ export async function getBaseResume(userId: string): Promise<any | null> {
     });
     return res ? res.resume_data : null;
   } catch (error) {
-    console.error('Error fetching base resume:', error);
+    logger.error({ err: error }, 'Error fetching base resume');
     return null;
   }
 }
@@ -141,7 +150,7 @@ export async function updateAgentStatus(userId: string, status: string): Promise
       }
     });
   } catch (error) {
-    console.error('Error updating agent status:', error);
+    logger.error({ err: error }, 'Error updating agent status');
   }
 }
 
@@ -151,7 +160,7 @@ export async function getUserPreferences(userId: string): Promise<any | null> {
       where: { user_id: userId }
     });
   } catch (error) {
-    console.error('Error fetching user preferences:', error);
+    logger.error({ err: error }, 'Error fetching user preferences');
     return null;
   }
 }
@@ -163,6 +172,6 @@ export async function updateJobWithResumeLink(jobId: string, customizedResumeId:
       data: { customized_resume_id: customizedResumeId }
     });
   } catch (error) {
-    console.error(`Error updating job with resume link for ${jobId}:`, error);
+    logger.error({ jobId, err: error }, 'Error updating job with resume link');
   }
 }

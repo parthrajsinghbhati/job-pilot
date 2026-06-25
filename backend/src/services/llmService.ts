@@ -1,8 +1,18 @@
 import Groq from 'groq-sdk';
 import * as config from '../config';
+import { logger } from '../utils/logger';
 import { z } from 'zod';
 
-const groq = new Groq({ apiKey: config.LLM_API_KEY });
+let groqClient: Groq | null = null;
+
+// Lazily construct the Groq client so importing this module doesn't require
+// an API key until an LLM call is actually made.
+function getGroq(): Groq {
+  if (!groqClient) {
+    groqClient = new Groq({ apiKey: config.LLM_API_KEY });
+  }
+  return groqClient;
+}
 
 export class RateLimiter {
   maxRpm: number;
@@ -77,9 +87,9 @@ class LLMClient {
           await new Promise(resolve => setTimeout(resolve, this.requestDelay * 1000));
         }
 
-        console.log(`LLM request attempt ${attempt + 1}/${this.maxRetries + 1} to ${this.model}`);
+        logger.debug({ attempt: attempt + 1, max: this.maxRetries + 1, model: this.model }, 'LLM request');
 
-        const response = await groq.chat.completions.create({
+        const response = await getGroq().chat.completions.create({
           messages,
           model: this.model,
           temperature,
@@ -89,7 +99,7 @@ class LLMClient {
         const content = response.choices[0]?.message?.content || '';
 
         if (!content) {
-          console.warn('LLM returned empty content');
+          logger.warn('LLM returned empty content');
           return '';
         }
 
@@ -98,7 +108,7 @@ class LLMClient {
             const parsed = JSON.parse(content);
             return schema.parse(parsed);
           } catch (e) {
-            console.error('Failed to parse structured output:', content);
+            logger.error({ content }, 'Failed to parse structured output');
             throw new Error('Structured output parsing failed');
           }
         }
@@ -113,12 +123,12 @@ class LLMClient {
 
         if (isRateLimit && attempt < this.maxRetries) {
           const delay = (this.retryBaseDelay * Math.pow(2, attempt) + Math.random() * 5) * 1000;
-          console.warn(`Rate limit hit. Retrying in ${delay / 1000}s...`);
+          logger.warn({ delaySeconds: delay / 1000 }, 'Rate limit hit, retrying');
           await new Promise(resolve => setTimeout(resolve, delay));
           continue;
         }
 
-        console.error('LLM API error:', e);
+        logger.error({ err: e }, 'LLM API error');
         throw e;
       }
     }
@@ -133,4 +143,13 @@ export const primaryClient = new LLMClient(
   config.LLM_MAX_RETRIES,
   config.LLM_RETRY_BASE_DELAY,
   config.LLM_REQUEST_DELAY_SECONDS
+);
+
+/** Faster, lighter client used only for job-fit scoring. */
+export const scoreClient = new LLMClient(
+  config.LLM_SCORE_MODEL,
+  config.LLM_MAX_RPM,
+  config.LLM_MAX_RETRIES,
+  config.LLM_RETRY_BASE_DELAY,
+  0,
 );

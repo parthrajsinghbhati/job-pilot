@@ -1,7 +1,9 @@
 import * as config from '../config';
 import { prisma } from '../lib/prisma';
-import { primaryClient as llmClient } from './llmService';
-const pdfParse = require('pdf-parse');
+import { scoreClient as llmClient } from './llmService';
+import { logger } from '../utils/logger';
+import { mapWithConcurrency } from '../utils/concurrency';
+import { z } from 'zod';
 
 export function formatResumeToText(resumeData: any): string {
   if (!resumeData) return 'Resume data is not available.';
@@ -54,124 +56,158 @@ export function formatResumeToText(resumeData: any): string {
   return lines.join('\n');
 }
 
-async function getResumeScoreFromAi(resumeText: string, jobDetails: any): Promise<number | null> {
+export const ScoreSchema = z.object({
+  score: z.number().int().min(0).max(100),
+  matched_skills: z.array(z.string()).nullish().transform(v => v ?? []),
+  missing_skills: z.array(z.string()).nullish().transform(v => v ?? []),
+  reasoning: z.string().nullish().transform(v => v ?? ''),
+});
+
+export type ScoreResult = z.infer<typeof ScoreSchema>;
+
+function truncate(text: string, max: number): string {
+  if (!text || text.length <= max) return text;
+  return text.slice(0, max) + '\n...[truncated]';
+}
+
+async function getResumeScoreFromAi(resumeText: string, jobDetails: any): Promise<ScoreResult | null> {
   if (!resumeText || !jobDetails?.description) return null;
 
+  const description = truncate(jobDetails.description, config.SCORE_MAX_DESCRIPTION_CHARS);
+
   const prompt = `
-    You are a scoring assistant. You will be given a resume and a job description.  
-    Based **only** on the information provided, **return exactly one integer between 0 and 100** (inclusive) that represents the candidate’s suitability for the role.  
-    Do **not** return any words, punctuation, or explanation—only the integer.
+    Assess candidate fit for this role. Return ONLY JSON:
+    {"score":0-100,"matched_skills":["..."],"missing_skills":["..."],"reasoning":"one sentence"}
 
-    --- RESUME ---
-    ${resumeText}
-    --- END RESUME ---
+    RESUME:
+    ${truncate(resumeText, 4000)}
 
-    --- JOB DESCRIPTION ---
-    Job Title: ${jobDetails.job_title || 'N/A'}
-    Company: ${jobDetails.company || 'N/A'}
-    Level: ${jobDetails.level || 'N/A'}
-
-    ${jobDetails.description}
-    --- END JOB DESCRIPTION ---
-
-    Score (0–100):
+    JOB: ${jobDetails.job_title || 'N/A'} at ${jobDetails.company || 'N/A'}
+    ${description}
   `;
 
   try {
-    const response = await llmClient.generateContent(prompt) as string;
-    const score = parseInt(response.trim(), 10);
-    return !isNaN(score) && score >= 0 && score <= 100 ? score : null;
+    const result = (await llmClient.generateContent(
+      prompt,
+      'You are a precise scoring engine. Always return valid JSON matching the requested schema.',
+      0.2,
+      ScoreSchema,
+    )) as ScoreResult;
+    return result;
   } catch (error) {
-    console.error('Error getting resume score from AI:', error);
+    logger.error({ err: error }, 'Error getting resume score from AI');
     return null;
   }
 }
 
-async function extractTextFromPdfUrl(pdfUrl: string): Promise<string | null> {
-  try {
-    const response = await fetch(pdfUrl);
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    const arrayBuffer = await response.arrayBuffer();
-    
-    const { PDFParse } = require('pdf-parse');
-    const parser = new PDFParse({ data: Buffer.from(arrayBuffer) });
-    const result = await parser.getText();
-    return result.text || null;
-  } catch (error) {
-    console.error('Error extracting text from PDF URL:', error);
-    return null;
-  }
+/**
+ * Scores unscored jobs against the candidate's resume. When `userId` is
+ * provided the work is scoped to that user (used after a scrape run); when
+ * omitted it runs across all users (used by the periodic scheduler).
+ */
+function buildScoreUpdate(result: ScoreResult, stage: 'initial' | 'custom') {
+  return {
+    resume_score: result.score,
+    resume_score_stage: stage,
+    score_reasoning: {
+      matched_skills: result.matched_skills,
+      missing_skills: result.missing_skills,
+      reasoning: result.reasoning,
+    },
+  };
 }
 
-export async function scoreJobs() {
-  console.log('--- Starting Job Scoring ---');
-  
-  // Phase 1: Initial Scoring
+export async function scoreJobs(userId?: string) {
+  const start = Date.now();
+  logger.info({ userId }, 'Starting job scoring');
+
+  // Phase 1: Initial Scoring against the base resume.
   const jobsToScore = await prisma.job.findMany({
     where: {
       resume_score: null,
+      ...(userId ? { user_id: userId } : {}),
     },
     take: config.JOBS_TO_SCORE_PER_RUN,
   });
 
-  if (jobsToScore && jobsToScore.length > 0) {
-    for (const job of jobsToScore) {
-      if (!job.user_id) continue;
-      
-      const baseResume = await prisma.baseResume.findFirst({
-        where: { user_id: job.user_id }
-      });
-
-      if (!baseResume) continue;
-
-      const resumeText = formatResumeToText(baseResume.resume_data);
-      const score = await getResumeScoreFromAi(resumeText, job);
-      if (score !== null) {
-        await prisma.job.update({
-          where: { job_id: job.job_id },
-          data: { 
-            resume_score: score, 
-            resume_score_stage: 'initial' 
-          }
-        });
-      }
+  // Cache each user's base resume text once instead of re-querying per job.
+  const baseResumeCache = new Map<string, string | null>();
+  async function getBaseResumeText(uid: string): Promise<string | null> {
+    if (!baseResumeCache.has(uid)) {
+      const baseResume = await prisma.baseResume.findFirst({ where: { user_id: uid } });
+      baseResumeCache.set(uid, baseResume ? formatResumeToText(baseResume.resume_data) : null);
     }
+    return baseResumeCache.get(uid) ?? null;
   }
 
-  // Phase 2: Rescoring with Custom Resumes
+  await mapWithConcurrency(jobsToScore, config.SCORE_CONCURRENCY, async job => {
+    if (!job.user_id) return;
+    const resumeText = await getBaseResumeText(job.user_id);
+    if (!resumeText) return;
+
+    const result = await getResumeScoreFromAi(resumeText, job);
+    if (result !== null) {
+      await prisma.job.update({
+        where: { job_id: job.job_id },
+        data: buildScoreUpdate(result, 'initial'),
+      });
+    }
+  });
+
+  // Phase 2: Rescoring jobs that now have a tailored resume attached.
   const jobsToRescore = await prisma.job.findMany({
     where: {
       customized_resume_id: { not: null },
       resume_score_stage: 'initial',
+      ...(userId ? { user_id: userId } : {}),
     },
     take: config.JOBS_TO_SCORE_PER_RUN,
   });
 
-  if (jobsToRescore) {
-    for (const job of jobsToRescore) {
-      if (!job.customized_resume_id) continue;
-      const customResume = await prisma.customizedResume.findUnique({
-        where: { id: job.customized_resume_id }
-      });
-      
-      let customResumeText = null;
-      if (customResume) {
-        customResumeText = formatResumeToText(customResume);
-      }
+  await mapWithConcurrency(jobsToRescore, config.SCORE_CONCURRENCY, async job => {
+    if (!job.customized_resume_id) return;
+    const customResume = await prisma.customizedResume.findUnique({
+      where: { id: job.customized_resume_id },
+    });
+    if (!customResume) return;
 
-      if (customResumeText) {
-        const score = await getResumeScoreFromAi(customResumeText, job);
-        if (score !== null) {
-          await prisma.job.update({
-            where: { job_id: job.job_id },
-            data: { 
-              resume_score: score, 
-              resume_score_stage: 'custom' 
-            }
-          });
-        }
-      }
+    const result = await getResumeScoreFromAi(formatResumeToText(customResume), job);
+    if (result !== null) {
+      await prisma.job.update({
+        where: { job_id: job.job_id },
+        data: buildScoreUpdate(result, 'custom'),
+      });
     }
-  }
-  console.log('--- Job Scoring Finished ---');
+  });
+
+  logger.info({ scored: jobsToScore.length, ms: Date.now() - start }, 'Job scoring finished');
+}
+
+/** Score a specific set of jobs (used right after a scrape batch lands). */
+export async function scoreJobIds(userId: string, jobIds: string[]): Promise<void> {
+  if (jobIds.length === 0) return;
+
+  const jobs = await prisma.job.findMany({
+    where: {
+      user_id: userId,
+      job_id: { in: jobIds },
+      resume_score: null,
+    },
+  });
+  if (jobs.length === 0) return;
+
+  const baseResume = await prisma.baseResume.findFirst({ where: { user_id: userId } });
+  if (!baseResume) return;
+
+  const resumeText = formatResumeToText(baseResume.resume_data);
+
+  await mapWithConcurrency(jobs, config.SCORE_CONCURRENCY, async job => {
+    const result = await getResumeScoreFromAi(resumeText, job);
+    if (result !== null) {
+      await prisma.job.update({
+        where: { job_id: job.job_id },
+        data: buildScoreUpdate(result, 'initial'),
+      });
+    }
+  });
 }
