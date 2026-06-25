@@ -3,84 +3,90 @@ import TurndownService from 'turndown';
 import * as config from '../config';
 import { USER_AGENTS } from '../utils/userAgents';
 import * as dbUtils from '../utils/dbUtils';
+import { logger } from '../utils/logger';
+import { mapWithConcurrency } from '../utils/concurrency';
 
-const turndownService = new TurndownService({
-  headingStyle: 'atx',
-});
+const turndownService = new TurndownService({ headingStyle: 'atx' });
 turndownService.remove('img');
+
+function randomUserAgent(): string {
+  return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function convertHtmlToMarkdown(html: string): string {
   if (!html || !html.trim()) return '';
   try {
     const $ = cheerio.load(html);
     $('script, style, nav, footer, header, iframe, noscript').remove();
-    const cleanedHtml = $.html();
-    let markdown = turndownService.turndown(cleanedHtml);
-    
-    // Clean up excessive blank lines
-    markdown = markdown.split('\n').filter((line, i, arr) => line.trim() !== '' || (i > 0 && arr[i-1].trim() !== '')).join('\n').trim();
-    return markdown;
+    let markdown = turndownService.turndown($.html());
+    return markdown
+      .split('\n')
+      .filter((line, i, arr) => line.trim() !== '' || (i > 0 && arr[i - 1].trim() !== ''))
+      .join('\n')
+      .trim();
   } catch (error) {
-    console.error('Error during HTML to Markdown conversion:', error);
+    logger.error({ err: error }, 'Error during HTML to Markdown conversion');
     return '';
   }
 }
 
-async function fetchWithRetry(url: string, headers: any): Promise<string | null> {
+async function fetchWithRetry(url: string, headers: Record<string, string>): Promise<string | null> {
   for (let attempt = 0; attempt <= config.MAX_RETRIES; attempt++) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), config.REQUEST_TIMEOUT);
 
-      const response = await fetch(url, {
-        headers,
-        signal: controller.signal,
-      });
+      const response = await fetch(url, { headers, signal: controller.signal });
       clearTimeout(timeoutId);
 
       if (!response.ok) {
         if (response.status === 429 && attempt < config.MAX_RETRIES) {
-          const waitTime = (config.RETRY_DELAY_SECONDS + Math.random() * 5) * 1000;
-          console.warn(`Error 429: Too Many Requests. Retrying attempt ${attempt + 1}/${config.MAX_RETRIES} after ${waitTime / 1000}s...`);
-          await new Promise(r => setTimeout(r, waitTime));
-          headers['User-Agent'] = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+          const waitTime = (config.RETRY_DELAY_SECONDS + Math.random() * 3) * 1000;
+          logger.warn({ attempt, waitSeconds: waitTime / 1000 }, '429 from LinkedIn, retrying');
+          await sleep(waitTime);
+          headers['User-Agent'] = randomUserAgent();
           continue;
         }
-        throw new Error(`HTTP error! status: ${response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
       return await response.text();
     } catch (error: any) {
-      if (error.name === 'AbortError') {
-         console.error(`Error fetching URL ${url}: Request timed out`);
-      } else {
-         console.error(`Error fetching URL ${url}:`, error.message);
+      if (attempt === config.MAX_RETRIES) {
+        logger.error({ url, err: error.message }, 'Fetch failed');
+        return null;
       }
-      return null;
+      await sleep(1000 * (attempt + 1));
     }
   }
   return null;
 }
 
+/** Fast guest-API listing — no browser launch, typically <2s. */
 async function fetchLinkedinJobIds(searchQuery: string, location: string): Promise<string[]> {
   const jobIdsList: string[] = [];
   let start = 0;
   const maxStart = config.LINKEDIN_MAX_START;
 
-  console.log(`--- Starting Phase 1: Scraping Job IDs (Max Start: ${maxStart}) ---`);
+  logger.info({ searchQuery, maxStart }, 'Fetching job IDs via guest API');
 
   while (start <= maxStart) {
     const geoParam = config.LINKEDIN_GEO_ID ? `&geoId=${config.LINKEDIN_GEO_ID}` : '';
-    const targetUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(searchQuery)}&location=${encodeURIComponent(location)}${geoParam}&f_TPR=${config.LINKEDIN_JOB_POSTING_DATE}&f_JT=${config.LINKEDIN_JOB_TYPE}&f_WT=${config.LINKEDIN_F_WT}&start=${start}`;
+    const url =
+      `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search` +
+      `?keywords=${encodeURIComponent(searchQuery)}` +
+      `&location=${encodeURIComponent(location)}${geoParam}` +
+      `&f_TPR=${config.LINKEDIN_JOB_POSTING_DATE}&f_JT=${config.LINKEDIN_JOB_TYPE}` +
+      `&f_WT=${config.LINKEDIN_F_WT}&start=${start}`;
 
     if (start > 0) {
-      const sleepTime = (Math.random() * (15 - 5) + 5) * 1000;
-      await new Promise(r => setTimeout(r, sleepTime));
+      await sleep((Math.random() * 2 + 1) * 1000);
     }
 
-    const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-    const headers = { 'User-Agent': userAgent };
-
-    const html = await fetchWithRetry(targetUrl, headers);
+    const html = await fetchWithRetry(url, { 'User-Agent': randomUserAgent() });
     if (!html) break;
 
     const $ = cheerio.load(html);
@@ -89,9 +95,8 @@ async function fetchLinkedinJobIds(searchQuery: string, location: string): Promi
 
     let foundOnPage = 0;
     listings.each((_, el) => {
-      const baseCard = $(el).find('.base-card');
-      const jobUrn = baseCard.attr('data-entity-urn');
-      if (jobUrn && jobUrn.includes('jobPosting:')) {
+      const jobUrn = $(el).find('.base-card').attr('data-entity-urn');
+      if (jobUrn?.includes('jobPosting:')) {
         const jobId = jobUrn.split(':')[3];
         if (jobId && !jobIdsList.includes(jobId)) {
           jobIdsList.push(jobId);
@@ -100,38 +105,35 @@ async function fetchLinkedinJobIds(searchQuery: string, location: string): Promi
       }
     });
 
-    console.log(`Found ${foundOnPage} unique job IDs on this page.`);
     if (foundOnPage === 0) break;
     start += 10;
   }
 
+  logger.info({ count: jobIdsList.length }, 'Job IDs collected');
   return jobIdsList;
 }
 
+/** Fetch one job's HTML via guest API and parse with Cheerio. */
 async function fetchLinkedinJobDetails(jobId: string): Promise<any | null> {
-  const jobDetailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${jobId}`;
-  
-  const sleepTime = (Math.random() * (10 - 3) + 3) * 1000;
-  await new Promise(r => setTimeout(r, sleepTime));
-
-  const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-  const headers = { 'User-Agent': userAgent };
-
-  const html = await fetchWithRetry(jobDetailUrl, headers);
+  const url = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${jobId}`;
+  const html = await fetchWithRetry(url, { 'User-Agent': randomUserAgent() });
   if (!html) return null;
 
   try {
     const $ = cheerio.load(html);
     const jobDetails: any = { job_id: jobId, provider: 'linkedin' };
 
-    // Company
-    const companyImg = $('.top-card-layout__card a img');
-    jobDetails.company = companyImg.attr('alt')?.trim() || $('.topcard__org-name-link').text().trim() || $('.topcard__flavor').first().text().trim() || null;
+    jobDetails.company =
+      $('.top-card-layout__card a img').attr('alt')?.trim() ||
+      $('.topcard__org-name-link').text().trim() ||
+      $('.topcard__flavor').first().text().trim() ||
+      null;
 
-    // Title
-    jobDetails.job_title = $('.top-card-layout__entity-info a').first().text().trim() || $('.top-card-layout__title').text().trim() || null;
+    jobDetails.job_title =
+      $('.top-card-layout__entity-info a').first().text().trim() ||
+      $('.top-card-layout__title').text().trim() ||
+      null;
 
-    // Level
     $('.description__job-criteria-list li').each((_, el) => {
       const header = $(el).find('.description__job-criteria-subheader').text();
       if (header.includes('Seniority level')) {
@@ -139,10 +141,11 @@ async function fetchLinkedinJobDetails(jobId: string): Promise<any | null> {
       }
     });
 
-    // Location
-    jobDetails.location = $('.topcard__flavor--bullet').text().trim() || $('.topcard__flavor-row .topcard__flavor').text().trim() || null;
+    jobDetails.location =
+      $('.topcard__flavor--bullet').text().trim() ||
+      $('.topcard__flavor-row .topcard__flavor').text().trim() ||
+      null;
 
-    // Description
     const descriptionHtml = $('.show-more-less-html__markup').html();
     if (descriptionHtml) {
       jobDetails.description = convertHtmlToMarkdown(descriptionHtml);
@@ -150,17 +153,27 @@ async function fetchLinkedinJobDetails(jobId: string): Promise<any | null> {
 
     return jobDetails;
   } catch (error) {
-    console.error(`Error processing details for job ID ${jobId}:`, error);
+    logger.error({ jobId, err: error }, 'Error parsing job details');
     return null;
   }
 }
 
-export async function scrapeLinkedin(searchQuery?: string, location?: string, userId?: string) {
+export interface ScrapeOptions {
+  /** Called with saved job IDs so scoring can start before scraping finishes. */
+  onBatchSaved?: (jobIds: string[]) => Promise<void>;
+}
+
+export async function scrapeLinkedin(
+  searchQuery?: string,
+  location?: string,
+  userId?: string,
+  options?: ScrapeOptions,
+) {
   const queries = searchQuery ? [searchQuery] : config.LINKEDIN_SEARCH_QUERIES;
   const loc = location || config.LINKEDIN_LOCATION;
 
   for (const query of queries) {
-    console.log(`Scraping LinkedIn for: ${query} in ${loc}`);
+    logger.info({ query, location: loc }, 'Scraping LinkedIn');
     const jobIds = await fetchLinkedinJobIds(query, loc);
     const { existingIds, existingCompanyTitleKeys } = await dbUtils.getExistingJobs(userId);
 
@@ -168,29 +181,35 @@ export async function scrapeLinkedin(searchQuery?: string, location?: string, us
     const limit = config.MAX_JOBS_PER_SEARCH['linkedin'];
     const idsToProcess = newJobIds.slice(0, limit);
 
-    console.log(`Identified ${idsToProcess.length} new job IDs to fetch details for.`);
+    logger.info({ count: idsToProcess.length }, 'Fetching job details in parallel');
 
-    const detailedJobs = [];
+    const fetched = await mapWithConcurrency(
+      idsToProcess,
+      config.SCRAPE_DETAIL_CONCURRENCY,
+      id => fetchLinkedinJobDetails(id),
+    );
+
+    const detailedJobs: any[] = [];
     const seenInRun = new Set<string>();
 
-    for (const jobId of idsToProcess) {
-      const details = await fetchLinkedinJobDetails(jobId);
-      if (details) {
-        const company = details.company?.toLowerCase().trim() || '';
-        const title = details.job_title?.toLowerCase().trim() || '';
-        const key = `${company}|${title}`;
+    for (const details of fetched) {
+      if (!details) continue;
+      const company = details.company?.toLowerCase().trim() || '';
+      const title = details.job_title?.toLowerCase().trim() || '';
+      const key = dbUtils.normalizeJobKey(details.company, details.job_title);
 
-        if (!seenInRun.has(key) && !existingCompanyTitleKeys.has(key)) {
-          detailedJobs.push(details);
-          seenInRun.add(key);
-        } else {
-          console.log(`Skipping duplicate job: ${details.company} - ${details.job_title}`);
-        }
+      if (company && title && !seenInRun.has(key) && !existingCompanyTitleKeys.has(key)) {
+        detailedJobs.push(details);
+        seenInRun.add(key);
       }
     }
 
     if (detailedJobs.length > 0) {
       await dbUtils.saveJobs(detailedJobs, userId);
+      const savedIds = detailedJobs.map(j => j.job_id).filter(Boolean);
+      if (options?.onBatchSaved && savedIds.length > 0) {
+        await options.onBatchSaved(savedIds);
+      }
     }
   }
 }
