@@ -1,6 +1,7 @@
 import * as config from '../config';
 import { prisma } from '../lib/prisma';
 import { USER_AGENTS } from '../utils/userAgents';
+import { logger } from '../utils/logger';
 
 function getUtcNow(): Date {
   return new Date();
@@ -43,7 +44,7 @@ async function checkSingleLinkedinJobActive(jobId: string): Promise<boolean | nu
       return false;
     } catch (error: any) {
       if (error.name === 'AbortError' || error.response?.status === 404) return true;
-      console.warn(`Attempt ${attempt + 1} failed for job ${jobId}: ${error.message}`);
+      logger.warn({ attempt: attempt + 1, jobId, err: error.message }, 'Activity check attempt failed');
       if (attempt < config.ACTIVE_CHECK_MAX_RETRIES) {
         const waitTime = (config.ACTIVE_CHECK_RETRY_DELAY + Math.random() * 5) * 1000;
         await new Promise(r => setTimeout(r, waitTime));
@@ -54,7 +55,7 @@ async function checkSingleLinkedinJobActive(jobId: string): Promise<boolean | nu
 }
 
 export async function markExpiredJobs() {
-  console.log('--- Starting Task: Mark Expired Jobs ---');
+  logger.info('Task: mark expired jobs');
   const expiryDate = getPastDate(config.JOB_EXPIRY_DAYS);
   const excludedStatuses = ['applied', 'offer', 'interviewing'];
 
@@ -77,17 +78,17 @@ export async function markExpiredJobs() {
           is_active: false 
         }
       });
-      console.log(`Successfully marked ${jobIds.length} jobs as expired.`);
+      logger.info({ count: jobIds.length }, 'Marked jobs as expired');
     } else {
-      console.log('No jobs found for expiration.');
+      logger.info('No jobs found for expiration');
     }
   } catch (error) {
-    console.error('Error marking expired jobs:', error);
+    logger.error({ err: error }, 'Error marking expired jobs');
   }
 }
 
 export async function checkJobActivity() {
-  console.log('--- Starting Task: Check Job Activity ---');
+  logger.info('Task: check job activity');
   const checkOlderThan = getPastDate(config.JOB_CHECK_DAYS);
   const now = getUtcNow();
 
@@ -132,14 +133,14 @@ export async function checkJobActivity() {
         data: { last_checked: now }
       });
     }
-    console.log(`Activity check complete. Inactive: ${inactiveIds.length}, Active: ${activeIds.length}`);
+    logger.info({ inactive: inactiveIds.length, active: activeIds.length }, 'Activity check complete');
   } catch (error) {
-    console.error('Error checking job activity:', error);
+    logger.error({ err: error }, 'Error checking job activity');
   }
 }
 
 export async function deleteOldInactiveJobs() {
-  console.log('--- Starting Task: Delete Old Inactive Jobs ---');
+  logger.info('Task: delete old inactive jobs');
   const deleteOlderThan = getPastDate(config.JOB_DELETION_DAYS);
   try {
     const deleted = await prisma.job.deleteMany({
@@ -150,8 +151,8 @@ export async function deleteOldInactiveJobs() {
       }
     });
 
-    console.log(`Successfully deleted ${deleted.count} old inactive jobs.`);
+    logger.info({ count: deleted.count }, 'Deleted old inactive jobs');
   } catch (error) {
-    console.error('Error deleting old jobs:', error);
+    logger.error({ err: error }, 'Error deleting old jobs');
   }
 }

@@ -1,50 +1,97 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import path from 'path';
 import routes from './routes';
 import authRoutes from './routes/authRoutes';
 import * as config from './config';
+import { logger } from './utils/logger';
+import { jobQueue } from './services/jobQueue';
 import { markExpiredJobs, checkJobActivity, deleteOldInactiveJobs } from './services/jobManagerService';
 import { scoreJobs } from './services/scoreService';
+import { closeBrowser } from './services/browserManager';
+import { prisma } from './lib/prisma';
+import { errorHandler } from './middleware/errorHandler';
+
+// Fail fast if required configuration/secrets are missing.
+config.validateConfig();
 
 const app = express();
-const port = process.env.PORT || 8000;
+const port = Number(process.env.PORT || 8000);
 
-app.use(cors());
+const allowedOrigins = config.CORS_ORIGIN.split(',').map(o => o.trim()).filter(Boolean);
+
+app.use(helmet());
+app.use(cors({
+  origin: allowedOrigins.includes('*') ? true : allowedOrigins,
+}));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
+
+// Basic global rate limiting to protect the API from abuse.
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: Number(process.env.RATE_LIMIT_MAX || 300),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+}));
+
+// Stricter limiter for auth endpoints (brute-force protection).
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: Number(process.env.AUTH_RATE_LIMIT_MAX || 30),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+});
 
 // Serve static uploads
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 // Routes
-app.use('/auth', authRoutes);
+app.use('/auth', authLimiter, authRoutes);
 app.use('/', routes);
 
-app.listen(port, () => {
-  console.log(`🚀 Server is running on port ${port}`);
-  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+// Centralized error handler (must be registered last).
+app.use(errorHandler);
+
+const server = app.listen(port, () => {
+  logger.info({ port, env: process.env.NODE_ENV || 'development' }, '🚀 Server is running');
 });
 
-// Optional: Set up periodic background tasks
-// Run job management every 24 hours
-setInterval(async () => {
-  console.log('Running scheduled job management tasks...');
-  try {
+// --- Scheduled background tasks (enqueued so they share the worker) ---
+
+// Job management every 24 hours.
+const maintenanceTimer = setInterval(() => {
+  jobQueue.enqueue('job-maintenance', async () => {
     await markExpiredJobs();
     await checkJobActivity();
     await deleteOldInactiveJobs();
-  } catch (err) {
-    console.error('Error in scheduled job management:', err);
-  }
+  });
 }, 24 * 60 * 60 * 1000);
 
-// Run job scoring every hour
-setInterval(async () => {
-  console.log('Running scheduled job scoring task...');
-  try {
+// Job scoring every hour (all users).
+const scoringTimer = setInterval(() => {
+  jobQueue.enqueue('scheduled-scoring', async () => {
     await scoreJobs();
-  } catch (err) {
-    console.error('Error in scheduled job scoring:', err);
-  }
+  });
 }, 60 * 60 * 1000);
+
+// --- Graceful shutdown ---
+async function shutdown(signal: string) {
+  logger.info({ signal }, 'shutting down');
+  clearInterval(maintenanceTimer);
+  clearInterval(scoringTimer);
+  server.close();
+  try {
+    await closeBrowser();
+    await prisma.$disconnect();
+  } catch (err) {
+    logger.error({ err }, 'error during shutdown');
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

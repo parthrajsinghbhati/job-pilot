@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { logger } from './logger';
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || 'uploads';
 
@@ -18,7 +19,7 @@ export async function saveFileLocally(fileContent: Buffer, destinationPath: stri
     fs.writeFileSync(fullPath, fileContent);
     return destinationPath;
   } catch (error) {
-    console.error('Error saving file locally:', error);
+    logger.error({ err: error }, 'Error saving file locally');
     return null;
   }
 }
@@ -31,7 +32,7 @@ export async function readFileLocally(filePath: string): Promise<Buffer | null> 
     }
     return null;
   } catch (error) {
-    console.error('Error reading file locally:', error);
+    logger.error({ err: error }, 'Error reading file locally');
     return null;
   }
 }
