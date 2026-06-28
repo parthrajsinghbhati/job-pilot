@@ -25,14 +25,10 @@ export default function Dashboard() {
     try {
       const res = await api.get(`/jobs/${userId}`);
       const { jobs } = res.data;
-      
-      if (jobs && jobs.length > 0) {
+
+      if (jobs) {
         setJobs(jobs);
-        setHasSearched(true);
-        if (searching) {
-          setSearching(false);
-          setAgentStatus('✅ Jobs found! Check your results below.');
-        }
+        if (jobs.length > 0) setHasSearched(true);
       }
     } catch (err) {
       console.error('fetchJobs error:', err);
@@ -51,10 +47,32 @@ export default function Dashboard() {
     }
   };
 
+  const fetchStatus = async () => {
+    if (!userId) return;
+    try {
+      const res = await api.get('/status');
+      if (res.data?.agent_status) {
+        setAgentStatus(res.data.agent_status);
+        // The backend marks the run complete; stop the local spinner.
+        if (searching && res.data.agent_status.startsWith('✅')) {
+          setSearching(false);
+        }
+      }
+    } catch (err) {
+      console.error('fetchStatus error:', err);
+    }
+  };
+
   useEffect(() => {
     fetchJobs();
     fetchBaseResume();
-    const interval = setInterval(fetchJobs, 3000); 
+    fetchStatus();
+    // Poll quickly while a run is active so scores appear as they land.
+    const intervalMs = searching ? 2000 : 15000;
+    const interval = setInterval(() => {
+      fetchJobs();
+      fetchStatus();
+    }, intervalMs);
     return () => clearInterval(interval);
   }, [searching, userId]);
 
@@ -71,7 +89,6 @@ export default function Dashboard() {
       await api.post('/scrape', {
         query: searchQuery,
         location: location,
-        user_id: userId
       });
     } catch (err) {
       console.error('❌ Search failed:', err);
@@ -144,21 +161,18 @@ export default function Dashboard() {
     if (!userId) return;
     setTailoringJobId(jobId);
     try {
-      const res = await api.post(`/jobs/${jobId}/tailor`, { user_id: userId });
-      const { customizedResume } = res.data;
-      
-      // Download as JSON file
-      const blob = new Blob([JSON.stringify(customizedResume, null, 2)], { type: 'application/json' });
+      const blob = await api.postBlob(`/jobs/${jobId}/resume.pdf`, {});
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `resume_${company.replace(/\s+/g, '_')}.json`;
+      a.download = `resume_${company.replace(/\s+/g, '_')}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      
-      alert('Customized resume generated and downloaded!');
+
+      alert('Tailored PDF resume generated and downloaded!');
     } catch (error: any) {
       console.error('Error tailoring resume:', error);
       alert(error.response?.data?.error || 'Failed to tailor resume.');
@@ -297,7 +311,10 @@ export default function Dashboard() {
                     <td className="px-6 py-4">{job.job_title}</td>
                     <td className="px-6 py-4 text-center font-bold">
                       {job.resume_score !== null ? (
-                        <span className={`px-2 py-1 rounded-md ${job.resume_score >= 80 ? 'bg-green-100 text-green-700' : job.resume_score >= 50 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>
+                        <span
+                          title={job.score_reasoning?.reasoning || undefined}
+                          className={`px-2 py-1 rounded-md cursor-help ${job.resume_score >= 80 ? 'bg-green-100 text-green-700' : job.resume_score >= 50 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}
+                        >
                           {job.resume_score}%
                         </span>
                       ) : (

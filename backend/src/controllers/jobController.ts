@@ -1,38 +1,81 @@
 import { Request, Response } from 'express';
+import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { scrapeLinkedin } from '../services/scraperService';
-import * as config from '../config';
+import { AuthRequest } from '../middleware/authMiddleware';
+import { primaryClient as llmClient } from '../services/llmService';
+import { formatResumeToText, scoreJobs, scoreJobIds } from '../services/scoreService';
+import { generateResumePdf } from '../services/pdfService';
+import { jobQueue } from '../services/jobQueue';
+import { updateAgentStatus } from '../utils/dbUtils';
+import { logger } from '../utils/logger';
 
 export const getHealth = (req: Request, res: Response) => {
   res.json({ status: 'ok', node: process.version });
 };
 
-export const getJobs = async (req: Request, res: Response) => {
-  const user_id = req.params.user_id as string;
+export const getReady = async (req: Request, res: Response) => {
   try {
-    const jobs = await prisma.job.findMany({
-      where: { user_id },
-      orderBy: { scraped_at: 'desc' }
-    });
-
-    res.json({ jobs });
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ status: 'ready' });
   } catch (error: any) {
-    console.error('Error fetching jobs:', error);
+    res.status(503).json({ status: 'not-ready', error: error.message });
+  }
+};
+
+export const getJobs = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
+
+  const page = Math.max(1, parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit ?? '50'), 10) || 50));
+  const skip = (page - 1) * limit;
+
+  try {
+    const [jobs, total] = await Promise.all([
+      prisma.job.findMany({
+        where: { user_id },
+        // Rank by best resume match first; unscored jobs fall to the bottom.
+        orderBy: [
+          { resume_score: { sort: 'desc', nulls: 'last' } },
+          { scraped_at: 'desc' },
+        ],
+        skip,
+        take: limit,
+      }),
+      prisma.job.count({ where: { user_id } }),
+    ]);
+
+    res.json({
+      jobs,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    });
+  } catch (error: any) {
+    logger.error({ err: error }, 'Error fetching jobs');
     res.status(500).json({ jobs: [], error: error.message });
   }
 };
 
-export const triggerScrape = async (req: Request, res: Response) => {
-  const { query, location, user_id } = req.body;
-  console.log(`🟢 /scrape called: query='${query}', location='${location}', user='${user_id}'`);
+export const getAgentStatus = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
+  try {
+    const pref = await prisma.userPreference.findUnique({
+      where: { user_id },
+      select: { agent_status: true },
+    });
+    res.json({ agent_status: pref?.agent_status ?? 'Agent is idle. Awaiting your command...' });
+  } catch (error: any) {
+    logger.error({ err: error }, 'Error fetching agent status');
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const triggerScrape = async (req: AuthRequest, res: Response) => {
+  const user_id = req.user!.userId;
+  const { query, location } = req.body;
+  logger.info({ query, location, user_id }, '/scrape called');
 
   try {
-    // 1. Clear old jobs
-    await prisma.job.deleteMany({
-      where: { user_id }
-    });
-    
-    // 2. Update preferences
+    // Update preferences
     await prisma.userPreference.upsert({
       where: { user_id },
       update: {
@@ -46,110 +89,162 @@ export const triggerScrape = async (req: Request, res: Response) => {
       }
     });
 
-    // 3. Trigger scraper in background
-    // Background execution
-    (async () => {
+    // Scrape via fast guest API, then score in parallel as soon as jobs land.
+    jobQueue.enqueue('scrape-and-score', async () => {
       try {
-        console.log(`🤖 BACKGROUND: Scraper starting for user ${user_id}...`);
-        await scrapeLinkedin(query, location, user_id);
-        console.log('🏁 Scraper done. Starting scoring...');
-        const { scoreJobs } = await import('../services/scoreService');
-        await scoreJobs();
-        console.log('🏁 Scoring done.');
+        await updateAgentStatus(user_id, '🔎 Finding jobs...');
+        await scrapeLinkedin(query, location, user_id, {
+          onBatchSaved: async (jobIds) => {
+            await updateAgentStatus(user_id, `🧠 Ranking ${jobIds.length} jobs against your resume...`);
+            await scoreJobIds(user_id, jobIds);
+          },
+        });
+        // Catch any jobs that weren't scored in the batch callback.
+        await scoreJobs(user_id);
+        await updateAgentStatus(user_id, '✅ Done — results ranked below.');
       } catch (err) {
-        console.error('💥 Scraper/Scoring crashed:', err);
+        logger.error({ err, user_id }, 'Scrape/score pipeline failed');
+        await updateAgentStatus(user_id, '⚠️ Search failed. Try again.');
       }
-    })();
+    });
 
     res.json({ message: 'Searching...', user_id, query });
   } catch (error: any) {
-    console.error('Error triggering scrape:', error);
+    logger.error({ err: error }, 'Error triggering scrape');
     res.status(500).json({ error: error.message });
   }
 };
 
-import { primaryClient as llmClient } from '../services/llmService';
-import { formatResumeToText } from '../services/scoreService';
+const TailoredResumeSchema = z.object({
+  name: z.string().nullish().transform(v => v ?? 'N/A'),
+  email: z.string().nullish().transform(v => v ?? 'N/A'),
+  phone: z.string().nullish().transform(v => v ?? null),
+  location: z.string().nullish().transform(v => v ?? null),
+  summary: z.string().nullish().transform(v => v ?? null),
+  skills: z.array(z.string()).nullish().transform(v => v ?? []),
+  experience: z.array(z.object({
+    job_title: z.string().nullish().transform(v => v ?? 'N/A'),
+    company: z.string().nullish().transform(v => v ?? 'N/A'),
+    start_date: z.string().nullish().transform(v => v ?? 'N/A'),
+    end_date: z.string().nullish().transform(v => v ?? 'N/A'),
+    location: z.string().nullish().transform(v => v ?? 'N/A'),
+    description: z.string().nullish().transform(v => v ?? 'N/A'),
+  })).nullish().transform(v => v ?? []),
+  education: z.array(z.object({
+    degree: z.string().nullish().transform(v => v ?? 'N/A'),
+    institution: z.string().nullish().transform(v => v ?? 'N/A'),
+    year: z.string().nullish().transform(v => v ?? 'N/A'),
+  })).nullish().transform(v => v ?? []),
+  projects: z.array(z.object({
+    name: z.string().nullish().transform(v => v ?? 'N/A'),
+    description: z.string().nullish().transform(v => v ?? 'N/A'),
+    url: z.string().nullish().transform(v => v ?? 'N/A'),
+  })).nullish().transform(v => v ?? []),
+});
 
-export const tailorResume = async (req: Request, res: Response) => {
-  const job_id = req.params.job_id;
-  const user_id = req.body.user_id || req.query.user_id;
+export type TailoredResume = z.infer<typeof TailoredResumeSchema>;
 
-  try {
-    const job = await prisma.job.findUnique({ where: { job_id } });
-    if (!job) return res.status(404).json({ error: 'Job not found' });
+/**
+ * Generates (or reuses) a tailored resume for the given job + user and persists
+ * it as a CustomizedResume linked to the job. Returns the saved record.
+ * Shared by the JSON tailor endpoint and the PDF download endpoint.
+ */
+async function buildTailoredResume(job_id: string, user_id: string) {
+  const job = await prisma.job.findUnique({ where: { job_id } });
+  if (!job) throw { status: 404, message: 'Job not found' };
+  if (job.user_id && job.user_id !== user_id) throw { status: 403, message: 'Forbidden' };
 
-    const baseResume = await prisma.baseResume.findFirst({ where: { user_id } });
-    if (!baseResume) return res.status(400).json({ error: 'Please upload a base resume first' });
+  const baseResume = await prisma.baseResume.findFirst({ where: { user_id } });
+  if (!baseResume) throw { status: 400, message: 'Please upload a base resume first' };
 
-    const resumeText = formatResumeToText(baseResume.resume_data);
-    
-    const prompt = `
-      You are an expert resume writer. Given the candidate's base resume and the job description, tailor the resume to highlight the most relevant skills and experiences for this specific role.
-      
-      Output ONLY a valid JSON object containing the tailored resume with the following structure:
-      {
-        "name": "string",
-        "email": "string",
-        "phone": "string",
-        "location": "string",
-        "summary": "string",
-        "skills": ["string"],
-        "experience": [{"job_title": "string", "company": "string", "start_date": "string", "end_date": "string", "location": "string", "description": "string"}],
-        "education": [{"degree": "string", "institution": "string", "year": "string"}],
-        "projects": [{"name": "string", "description": "string", "url": "string"}]
-      }
-      Do NOT include any markdown formatting, only the raw JSON string.
+  const resumeText = formatResumeToText(baseResume.resume_data);
 
-      --- BASE RESUME ---
-      ${resumeText}
-      
-      --- JOB DESCRIPTION ---
-      Job Title: ${job.job_title}
-      Company: ${job.company}
-      Level: ${job.level}
-      
-      ${job.description}
-    `;
+  const prompt = `
+    You are an expert resume writer. Given the candidate's base resume and the job description, tailor the resume to highlight the most relevant skills and experiences for this specific role.
 
-    const responseText = await llmClient.generateContent(prompt) as string;
-    
-    // Attempt to parse JSON. Sometimes LLMs wrap it in markdown.
-    let tailoredJson;
-    try {
-      const jsonStr = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-      tailoredJson = JSON.parse(jsonStr);
-    } catch (parseError) {
-      console.error('Failed to parse tailored resume JSON:', responseText);
-      return res.status(500).json({ error: 'Failed to generate tailored resume structure from AI.' });
+    Return ONLY a JSON object matching this exact schema:
+    {
+      "name": "string",
+      "email": "string",
+      "phone": "string",
+      "location": "string",
+      "summary": "string",
+      "skills": ["string"],
+      "experience": [{"job_title": "string", "company": "string", "start_date": "string", "end_date": "string", "location": "string", "description": "string"}],
+      "education": [{"degree": "string", "institution": "string", "year": "string"}],
+      "projects": [{"name": "string", "description": "string", "url": "string"}]
     }
 
-    // Save to CustomizedResume
-    const customizedResume = await prisma.customizedResume.create({
-      data: {
-        user_id,
-        name: tailoredJson.name || 'N/A',
-        email: tailoredJson.email || 'N/A',
-        phone: tailoredJson.phone || null,
-        location: tailoredJson.location || null,
-        summary: tailoredJson.summary || null,
-        skills: tailoredJson.skills || [],
-        experience: tailoredJson.experience || [],
-        education: tailoredJson.education || [],
-        projects: tailoredJson.projects || [],
-      }
-    });
+    --- BASE RESUME ---
+    ${resumeText}
 
-    // Update job with customized resume
-    await prisma.job.update({
-      where: { job_id },
-      data: { customized_resume_id: customizedResume.id }
-    });
+    --- JOB DESCRIPTION ---
+    Job Title: ${job.job_title}
+    Company: ${job.company}
+    Level: ${job.level}
 
+    ${job.description}
+  `;
+
+  const tailored = (await llmClient.generateContent(
+    prompt,
+    'You are a professional resume writer. Always return valid JSON matching the requested schema.',
+    0.4,
+    TailoredResumeSchema,
+  )) as TailoredResume;
+
+  const customizedResume = await prisma.customizedResume.create({
+    data: {
+      user_id,
+      name: tailored.name,
+      email: tailored.email,
+      phone: tailored.phone,
+      location: tailored.location,
+      summary: tailored.summary,
+      skills: tailored.skills,
+      experience: tailored.experience,
+      education: tailored.education,
+      projects: tailored.projects,
+    },
+  });
+
+  await prisma.job.update({
+    where: { job_id },
+    data: { customized_resume_id: customizedResume.id },
+  });
+
+  return customizedResume;
+}
+
+export const tailorResume = async (req: AuthRequest, res: Response) => {
+  const job_id = String(req.params.job_id);
+  const user_id = req.user!.userId;
+
+  try {
+    const customizedResume = await buildTailoredResume(job_id, user_id);
     res.json({ customizedResume });
-
   } catch (error: any) {
-    console.error('Error tailoring resume:', error);
+    if (error?.status) return res.status(error.status).json({ error: error.message });
+    logger.error({ err: error }, 'Error tailoring resume');
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const downloadTailoredPdf = async (req: AuthRequest, res: Response) => {
+  const job_id = String(req.params.job_id);
+  const user_id = req.user!.userId;
+
+  try {
+    const customizedResume = await buildTailoredResume(job_id, user_id);
+    const pdfBuffer = await generateResumePdf(customizedResume);
+
+    const safeName = (customizedResume.name || 'resume').replace(/[^a-z0-9]+/gi, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.pdf"`);
+    res.send(pdfBuffer);
+  } catch (error: any) {
+    if (error?.status) return res.status(error.status).json({ error: error.message });
+    logger.error({ err: error }, 'Error generating tailored PDF');
     res.status(500).json({ error: error.message });
   }
 };

@@ -1,72 +1,74 @@
-# Job Scraper & Application Assistant (Node.js/TypeScript)
+# JobPilot
 
-This project is a comprehensive suite of tools designed to automate and enhance the job searching process, primarily focusing on LinkedIn. It scrapes job postings, parses resumes, scores job suitability against a candidate's resume, manages job application statuses, and generates custom PDF resumes.
+JobPilot is an AI job-matching platform. It scrapes live job postings, parses your resume into structured data, scores every role against your background with an LLM, ranks the results, and generates tailored ATS-friendly PDF resumes per job.
 
-The system has been migrated from Python to a modern **Node.js/Express/TypeScript** architecture for better performance, type safety, and scalability.
+Built end-to-end on a modern **Node.js / Express / TypeScript** backend with a **React (Vite)** frontend.
 
 ## Features
 
-- **Job Scraping**: Automatically scrapes job postings from LinkedIn using Axios and Cheerio.
-- **Resume Parsing**: Uses Groq LLM (via a rate-limited client) to parse resume text into structured JSON.
-- **Job Scoring**: AI-driven scoring of job descriptions against your resume to determine suitability.
+- **Live Job Scraping**: Fetches LinkedIn job postings via the guest API (parallel HTTP + Cheerio) for fast ingestion — typically seconds, not minutes.
+- **Resume Parsing**: Extracts text from an uploaded PDF and uses a **Groq LLM** to parse it into schema-validated structured JSON.
+- **AI Job Scoring + Ranking**: Scores each role 0-100 against your resume with matched/missing skills and reasoning, then ranks results best-match first.
+- **Tailored PDF Resumes**: Generates clean, ATS-friendly PDF resumes per job using **Puppeteer**.
 - **Background Tasks**: Automated job expiration checks and periodic scoring of new opportunities.
-- **Custom PDF Generation**: Generates clean, ATS-friendly PDF resumes using Puppeteer.
-- **Rate-Limited LLM Client**: Built-in token-bucket rate limiting to handle LLM API quotas gracefully.
-- **Data Storage**: Fully integrated with Supabase for data storage and storage buckets.
+- **Rate-Limited LLM Client**: Built-in token-bucket rate limiting to gracefully handle LLM API quotas.
+- **Secure REST API**: JWT authentication with per-resource ownership checks and schema-validated input.
 
 ## Tech Stack
 
 - **Runtime**: Node.js
 - **Framework**: Express.js
 - **Language**: TypeScript
-- **Package Manager**: pnpm
 - **AI/LLM**: Groq SDK (with Zod-driven structured output)
-- **Scraping**: Axios, Cheerio, Turndown
+- **Scraping**: LinkedIn guest API, Cheerio, Turndown (parallel fetch)
 - **PDF Generation**: Puppeteer
-- **Database**: Supabase JS SDK
+- **Database**: PostgreSQL via Prisma ORM
+- **Auth**: JWT (jsonwebtoken) + bcrypt
 - **Validation**: Zod
+- **Frontend**: React, Vite, Tailwind CSS
 
 ## Setup and Installation
 
 ### Prerequisites
 - Node.js (v18+)
-- [pnpm](https://pnpm.io/installation) installed (`npm install -g pnpm`)
+- A PostgreSQL database
+- A Groq API key
 
 ### Installation
 
-1. **Clone the Repository:**
-   ```bash
-   git clone https://github.com/anandanair/linkedin-jobs-scrapper
-   cd linkedin-jobs-scrapper
-   ```
-
-2. **Backend Setup:**
+1. **Backend Setup:**
    ```bash
    cd backend
-   pnpm install
+   npm install
    ```
 
-3. **Frontend Setup:**
+2. **Frontend Setup:**
    ```bash
    cd ../frontend
-   pnpm install
+   npm install
    ```
 
-4. **Environment Configuration:**
-   Create a `.env` file in the `backend` directory with the following keys:
-   ```env
-   LLM_API_KEY=your_groq_api_key
-   SUPABASE_URL=your_supabase_url
-   SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
+3. **Environment Configuration:**
+   Copy `backend/.env.example` to `backend/.env` and fill in the values:
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+   Key variables: `DATABASE_URL`, `LLM_API_KEY` (Groq), `JWT_SECRET` (>= 16 chars), `CORS_ORIGIN`.
+
+4. **Database Setup (Prisma):**
+   ```bash
+   cd backend
+   npx prisma migrate dev
+   npx prisma generate
    ```
 
 5. **Run the Application:**
    ```bash
    # Backend (from backend directory)
-   pnpm run dev
+   npm run dev
 
    # Frontend (from frontend directory)
-   pnpm run dev
+   npm run dev
    ```
 
 ## Project Structure
@@ -74,18 +76,47 @@ The system has been migrated from Python to a modern **Node.js/Express/TypeScrip
 ```
 .
 ├── backend/
+│   ├── prisma/            # Prisma schema and migrations
 │   ├── src/
-│   │   ├── config/        # System configuration
+│   │   ├── config/        # Environment config + validation
 │   │   ├── controllers/   # Express request handlers
-│   │   ├── models/        # Zod schemas and TS types
+│   │   ├── lib/           # Prisma client
+│   │   ├── middleware/    # Auth (JWT) + ownership guards
 │   │   ├── routes/        # API route definitions
-│   │   ├── services/      # Business logic (Scraper, LLM, Resume, PDF)
-│   │   └── utils/         # Utilities (Supabase, UserAgents)
-│   ├── server.ts          # Server entry point
+│   │   ├── services/      # Business logic (Scraper, LLM, Score, PDF)
+│   │   ├── utils/         # Utilities (db helpers, user agents, files)
+│   │   └── server.ts      # Server entry point
 │   └── package.json
 ├── frontend/              # Vite + React application
 └── README.md
 ```
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React Dashboard] -->|JWT REST| API[Express API]
+  API --> AuthZ[Auth + ownership guard]
+  API --> Q[In-process job queue]
+  Q --> Scraper[Guest API scraper]
+  Q --> Scorer[LLM scorer Zod-validated]
+  Scraper --> DB[(PostgreSQL via Prisma)]
+  Scorer --> Groq[Groq LLM]
+  Scorer --> DB
+  API --> PDF[Puppeteer PDF service]
+  API --> DB
+```
+
+The scrape + score pipeline runs off the request path on a bounded in-process
+queue so the API responds immediately. Jobs appear in the dashboard as soon as
+they're scraped; scores stream in via parallel LLM calls (8 concurrent, fast
+8B model). Puppeteer is used only for tailored PDF resume generation.
+
+## Scripts (backend)
+
+- `npm run dev` - start the API with hot reload
+- `npm run build` - compile TypeScript to `dist/`
+- `npm run typecheck` - type-check without emitting
 
 ## License
 MIT License
