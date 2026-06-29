@@ -31,6 +31,7 @@ Built end-to-end on a modern **Node.js / Express / TypeScript** backend with a *
 
 ### Prerequisites
 - Node.js (v18+)
+- [pnpm](https://pnpm.io/installation) (`corepack enable && corepack prepare pnpm@10.34.4 --activate`)
 - A PostgreSQL database
 - A Groq API key
 
@@ -39,13 +40,13 @@ Built end-to-end on a modern **Node.js / Express / TypeScript** backend with a *
 1. **Backend Setup:**
    ```bash
    cd backend
-   npm install
+   pnpm install
    ```
 
 2. **Frontend Setup:**
    ```bash
    cd ../frontend
-   npm install
+   pnpm install
    ```
 
 3. **Environment Configuration:**
@@ -58,18 +59,54 @@ Built end-to-end on a modern **Node.js / Express / TypeScript** backend with a *
 4. **Database Setup (Prisma):**
    ```bash
    cd backend
-   npx prisma migrate dev
-   npx prisma generate
+   pnpm exec prisma db push
    ```
 
 5. **Run the Application:**
    ```bash
    # Backend (from backend directory)
-   npm run dev
+   pnpm dev
 
    # Frontend (from frontend directory)
-   npm run dev
+   pnpm dev
    ```
+
+### Deploy on hosted platforms (pnpm)
+
+This repo uses **pnpm** (`pnpm-lock.yaml` in each app). Most hosts auto-detect that and run `pnpm install`.
+
+#### Backend (Render / Railway)
+
+| Setting | Value |
+|---------|--------|
+| Root directory | `backend` |
+| Build command | `pnpm install && pnpm exec prisma db push && pnpm build` |
+| Start command | `pnpm start` |
+
+Set env vars from `backend/.env.example`. Set `CORS_ORIGIN` to your frontend URL (e.g. `https://your-app.vercel.app`). Use `PORT` provided by the host if required.
+
+#### Frontend (Vercel / Netlify)
+
+| Setting | Value |
+|---------|--------|
+| Root directory | `frontend` |
+| Install command | `pnpm install` |
+| Build command | `pnpm build` |
+| Output directory | `dist` |
+
+Add environment variable:
+
+```env
+VITE_API_URL=https://your-backend.onrender.com
+```
+
+#### Local dev with hosted API
+
+In `frontend/.env`:
+
+```env
+VITE_API_URL=https://your-backend.onrender.com
+```
 
 ## Project Structure
 
@@ -114,9 +151,10 @@ they're scraped; scores stream in via parallel LLM calls (8 concurrent, fast
 
 ## Scripts (backend)
 
-- `npm run dev` - start the API with hot reload
-- `npm run build` - compile TypeScript to `dist/`
-- `npm run typecheck` - type-check without emitting
+- `pnpm dev` - start the API with hot reload
+- `pnpm build` - generate Prisma client and compile TypeScript to `dist/`
+- `pnpm start` - run compiled server (production)
+- `pnpm typecheck` - type-check without emitting
 
 ## License
 MIT License
