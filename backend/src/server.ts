@@ -20,12 +20,27 @@ config.validateConfig();
 const app = express();
 const port = Number(process.env.PORT || 8000);
 
-const allowedOrigins = config.CORS_ORIGIN.split(',').map(o => o.trim()).filter(Boolean);
+const allowedOrigins = config.getAllowedOrigins();
 
-app.use(helmet());
-app.use(cors({
-  origin: allowedOrigins.includes('*') ? true : allowedOrigins,
+// Helmet defaults can interfere with cross-origin API access from a separate frontend host.
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
 }));
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (config.isOriginAllowed(origin, allowedOrigins)) {
+      callback(null, true);
+    } else {
+      logger.warn({ origin, allowedOrigins }, 'Blocked CORS origin');
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
+
+logger.info({ allowedOrigins, nodeEnv: process.env.NODE_ENV }, 'CORS configured');
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
@@ -35,6 +50,7 @@ app.use(rateLimit({
   limit: Number(process.env.RATE_LIMIT_MAX || 300),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skip: req => req.method === 'OPTIONS',
 }));
 
 // Stricter limiter for auth endpoints (brute-force protection).
@@ -43,6 +59,7 @@ const authLimiter = rateLimit({
   limit: Number(process.env.AUTH_RATE_LIMIT_MAX || 30),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skip: req => req.method === 'OPTIONS',
 });
 
 // Serve static uploads

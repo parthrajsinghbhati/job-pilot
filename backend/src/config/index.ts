@@ -13,9 +13,44 @@ export const LLM_API_KEY = process.env.LLM_API_KEY || process.env.GEMINI_API_KEY
 export const JWT_SECRET = process.env.JWT_SECRET || '';
 export const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
-// Comma-separated list of allowed origins, e.g. "http://localhost:5173,https://app.example.com".
-// Use "*" to allow all origins (not recommended for production).
+// Comma-separated list of allowed frontend origins for CORS.
+// FRONTEND_URL (single URL) is merged in automatically — handy on Render/Vercel.
 export const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5173';
+
+/** All explicit origins from CORS_ORIGIN plus optional FRONTEND_URL. */
+export function getAllowedOrigins(): string[] {
+  const origins = new Set<string>();
+  for (const part of CORS_ORIGIN.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed) origins.add(trimmed);
+  }
+  const frontendUrl = process.env.FRONTEND_URL?.trim();
+  if (frontendUrl) origins.add(frontendUrl);
+  return [...origins];
+}
+
+/**
+ * Whether a browser Origin header is permitted.
+ * Any https://*.vercel.app host is allowed so Vercel deploys/previews work without
+ * updating CORS_ORIGIN for every URL. API routes still require JWT.
+ */
+export function isOriginAllowed(origin: string | undefined, allowedOrigins: string[]): boolean {
+  if (!origin) return true;
+  if (allowedOrigins.includes('*')) return true;
+  if (allowedOrigins.includes(origin)) return true;
+
+  // Vercel production + preview URLs (JWT still required for API access).
+  try {
+    const { hostname, protocol } = new URL(origin);
+    if (protocol === 'https:' && hostname.endsWith('.vercel.app')) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
 
 /**
  * Validates that all required environment variables are present before the
