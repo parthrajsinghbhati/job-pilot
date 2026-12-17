@@ -26,5 +26,5 @@ export const errorHandler = (err: HttpError, req: Request, res: Response, _next:
   } else {
     logger.warn({ msg: err.message, path: req.path, method: req.method }, 'request error');
   }
-  res.status(status).json({ error: err.message || 'Internal Server Error' });
+  res.status(status).json({ error: status >= 500 ? 'The server could not complete this request.' : err.message });
 };

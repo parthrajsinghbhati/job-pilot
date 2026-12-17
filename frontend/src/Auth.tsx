@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import api from './api';
+import api, { errorMessage } from './api';
 
 interface AuthProps {
   onAuth: (userId: string) => void;
@@ -20,15 +20,15 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
     const endpoint = isLogin ? '/auth/login' : '/auth/signup';
 
     try {
-      const response = await api.post(endpoint, { email, password });
+      const response = await api.post<{ user: { id: string }; token: string }>(endpoint, { email, password });
       const { user, token } = response.data;
       
       localStorage.setItem('token', token);
       localStorage.setItem('user_id', user.id);
       
       onAuth(user.id);
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Authentication failed');
+    } catch (err) {
+      setError(errorMessage(err, 'Authentication failed.'));
     } finally {
       setLoading(false);
     }
@@ -43,7 +43,7 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
         <p className="text-slate-500 mb-8">
           {isLogin 
             ? 'Log in to manage your job search' 
-            : 'Create an account to start automating your applications'}
+            : 'Create an account to find and track roles'}
         </p>
         
         {error && (

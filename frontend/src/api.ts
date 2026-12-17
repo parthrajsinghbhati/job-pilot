@@ -1,65 +1,50 @@
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
-const request = async (endpoint: string, options: RequestInit = {}) => {
-  const token = localStorage.getItem('token');
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> || {}),
-  };
+export class ApiError extends Error {
+  readonly status: number;
 
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
   }
+}
 
+async function request(endpoint: string, options: RequestInit = {}) {
+  const headers = new Headers(options.headers);
+  const token = localStorage.getItem('token');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options.body) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${API_URL}${endpoint}`, {
     ...options,
     headers,
+    signal: AbortSignal.any([
+      AbortSignal.timeout(options.method === 'POST' ? 40_000 : 12_000),
+      ...(options.signal ? [options.signal] : []),
+    ]),
   });
-
-  let data;
-  try {
-    data = await response.json();
-  } catch (e) {
-    data = null;
-  }
-
   if (!response.ok) {
-    throw { response: { data } };
+    const data = await response.json().catch(() => null);
+    throw new ApiError(data?.error || `Request failed (${response.status}).`, response.status);
   }
-
-  return { data };
-};
-
-const requestBlob = async (endpoint: string, body?: any): Promise<Blob> => {
-  const token = localStorage.getItem('token');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  const response = await fetch(`${API_URL}${endpoint}`, {
-    method: 'POST',
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  if (!response.ok) {
-    let data = null;
-    try {
-      data = await response.json();
-    } catch {
-      // non-JSON error body
-    }
-    throw { response: { data } };
-  }
-
-  return response.blob();
-};
+  return response;
+}
 
 const api = {
-  get: (endpoint: string) => request(endpoint, { method: 'GET' }),
-  post: (endpoint: string, body?: any) => request(endpoint, { method: 'POST', body: JSON.stringify(body) }),
-  postBlob: (endpoint: string, body?: any) => requestBlob(endpoint, body),
+  get: async <T>(endpoint: string, signal?: AbortSignal): Promise<{ data: T }> => ({
+    data: await (await request(endpoint, { signal })).json(),
+  }),
+  post: async <T>(endpoint: string, body?: unknown): Promise<{ data: T }> => ({
+    data: await (await request(endpoint, { method: 'POST', body: JSON.stringify(body) })).json(),
+  }),
+  patch: async <T>(endpoint: string, body: unknown): Promise<{ data: T }> => ({
+    data: await (await request(endpoint, { method: 'PATCH', body: JSON.stringify(body) })).json(),
+  }),
+  postBlob: async (endpoint: string, body: unknown) =>
+    (await request(endpoint, { method: 'POST', body: JSON.stringify(body) })).blob(),
 };
+
+export function errorMessage(error: unknown, fallback: string) {
+  return error instanceof ApiError ? error.message : fallback;
+}
 
 export default api;

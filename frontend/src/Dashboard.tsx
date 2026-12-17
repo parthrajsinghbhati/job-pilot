@@ -1,348 +1,349 @@
-import { useEffect, useState } from 'react';
-import { ExternalLink, Search, Loader2, Save, Download } from 'lucide-react';
-import api from './api';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ExternalLink, Search } from 'lucide-react';
+import api, { ApiError, errorMessage } from './api';
+import ProfileEditor from './ProfileEditor';
+import { applicationStatuses } from './types';
+import type { ApplicationStatus, DateRange, Draft, Job, JobPage, Profile, SearchInput, SearchRun, WorkMode } from './types';
 
-export default function Dashboard() {
-  const [userId, setUserId] = useState<string | null>(localStorage.getItem('user_id'));
-  const [jobs, setJobs] = useState<any[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [location] = useState('India');
-  const [activeQuery, setActiveQuery] = useState('');
-  const [hasSearched, setHasSearched] = useState(false);
-  const [agentStatus, setAgentStatus] = useState<string>('Agent is idle. Awaiting your command...');
-  const [baseResume, setBaseResume] = useState<string>('');
-  const [savingResume, setSavingResume] = useState(false);
-  const [tailoringJobId, setTailoringJobId] = useState<string | null>(null);
-  const [parsingResume, setParsingResume] = useState(false);
+const field = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900';
+const primary = 'rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
+const secondary = 'rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-800 disabled:opacity-50';
+const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'week' };
+const running = (run: SearchRun | null) => run && ['queued', 'fetching', 'scoring'].includes(run.status);
+const statusLabels = {
+  queued: 'Search queued', fetching: 'Fetching postings', scoring: 'Estimating fit',
+  completed: 'Search complete', partial: 'Search completed with missing results', failed: 'Search failed',
+};
 
-  useEffect(() => {
-    setUserId(localStorage.getItem('user_id'));
-  }, []);
+function JobCard({ job, onUpdate, onPreview }: {
+  job: Job;
+  onUpdate: (job: Job) => void;
+  onPreview: (job: Job) => Promise<void>;
+}) {
+  const [notes, setNotes] = useState(job.notes ?? '');
+  const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [message, setMessage] = useState('');
+  const postingId = job.posting_id ?? job.job_id;
+  const link = (job.provider === 'linkedin' || !job.provider) && /^\d+$/.test(postingId)
+    ? `https://www.linkedin.com/jobs/view/${postingId}/` : null;
 
-  const fetchJobs = async () => {
-    if (!userId) return;
+  async function update(changes: { status?: ApplicationStatus; notes?: string }) {
+    setBusy(true);
+    setMessage('');
     try {
-      const res = await api.get(`/jobs/${userId}`);
-      const { jobs } = res.data;
-
-      if (jobs) {
-        setJobs(jobs);
-        if (jobs.length > 0) setHasSearched(true);
-      }
-    } catch (err) {
-      console.error('fetchJobs error:', err);
-    }
-  };
-
-  const fetchBaseResume = async () => {
-    if (!userId) return;
-    try {
-      const res = await api.get(`/resume/${userId}`);
-      if (res.data?.baseResume?.resume_data) {
-        setBaseResume(JSON.stringify(res.data.baseResume.resume_data, null, 2));
-      }
-    } catch (err) {
-      console.error('fetchBaseResume error:', err);
-    }
-  };
-
-  const fetchStatus = async () => {
-    if (!userId) return;
-    try {
-      const res = await api.get('/status');
-      if (res.data?.agent_status) {
-        setAgentStatus(res.data.agent_status);
-        // The backend marks the run complete; stop the local spinner.
-        if (searching && res.data.agent_status.startsWith('✅')) {
-          setSearching(false);
-        }
-      }
-    } catch (err) {
-      console.error('fetchStatus error:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchJobs();
-    fetchBaseResume();
-    fetchStatus();
-    // Poll quickly while a run is active so scores appear as they land.
-    const intervalMs = searching ? 2000 : 15000;
-    const interval = setInterval(() => {
-      fetchJobs();
-      fetchStatus();
-    }, intervalMs);
-    return () => clearInterval(interval);
-  }, [searching, userId]);
-
-  const handleSearch = async () => {
-    if (!searchQuery.trim() || !userId) return;
-    
-    setSearching(true);
-    setJobs([]); 
-    setHasSearched(true);
-    setActiveQuery(searchQuery); 
-    setAgentStatus("🚀 Initializing JobPilot Agent v1.0...");
-
-    try {
-      await api.post('/scrape', {
-        query: searchQuery,
-        location: location,
-      });
-    } catch (err) {
-      console.error('❌ Search failed:', err);
-      setAgentStatus('⚠️ Connection failed. Check backend logs.');
-      setSearching(false);
-    }
-  };
-
-  const handleSaveResume = async () => {
-    if (!baseResume.trim() || !userId) return;
-    setSavingResume(true);
-    try {
-      let parsedResume;
-      try {
-        parsedResume = JSON.parse(baseResume);
-      } catch (e) {
-        alert('Invalid JSON format for base resume.');
-        setSavingResume(false);
-        return;
-      }
-      
-      await api.post('/resume', {
-        user_id: userId,
-        resume_data: parsedResume
-      });
-      alert('Base resume saved successfully!');
+      const { data } = await api.patch<{ job: Job }>(`/jobs/${encodeURIComponent(job.job_id)}`, changes);
+      onUpdate(data.job);
+      setMessage(changes.notes === undefined ? 'Stage updated.' : 'Note saved.');
     } catch (error) {
-      console.error('Error saving resume:', error);
-      alert('Failed to save resume.');
+      setMessage(errorMessage(error, 'Could not update this job.'));
     } finally {
-      setSavingResume(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !userId) return;
-
-    setParsingResume(true);
-    setAgentStatus("📄 Parsing your PDF resume with AI...");
-
+  async function preview() {
+    setPreviewing(true);
+    setMessage('');
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.readAsDataURL(file);
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.onerror = (error) => reject(error);
-      });
-
-      const res = await api.post('/resume/parse', {
-        user_id: userId,
-        fileBase64: base64
-      });
-
-      if (res.data?.structuredData) {
-        setBaseResume(JSON.stringify(res.data.structuredData, null, 2));
-        alert('Resume parsed and saved successfully!');
-        setAgentStatus("✅ Resume parsed! You can now start searching for jobs.");
-      }
-    } catch (error: any) {
-      console.error('Error parsing PDF:', error);
-      alert(error.response?.data?.error || 'Failed to parse PDF resume.');
-      setAgentStatus("⚠️ Failed to parse PDF. Please try again.");
+      await onPreview(job);
+    } catch (error) {
+      setMessage(errorMessage(error, 'Could not generate a resume preview.'));
     } finally {
-      setParsingResume(false);
+      setPreviewing(false);
     }
-  };
-
-  const handleTailorResume = async (jobId: string, company: string) => {
-    if (!userId) return;
-    setTailoringJobId(jobId);
-    try {
-      const blob = await api.postBlob(`/jobs/${jobId}/resume.pdf`, {});
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `resume_${company.replace(/\s+/g, '_')}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      alert('Tailored PDF resume generated and downloaded!');
-    } catch (error: any) {
-      console.error('Error tailoring resume:', error);
-      alert(error.response?.data?.error || 'Failed to tailor resume.');
-    } finally {
-      setTailoringJobId(null);
-    }
-  };
+  }
 
   return (
-    <div className="w-full flex flex-col gap-8">
-      {/* AGENT CONSOLE */}
-      <div className="bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-700 relative overflow-hidden group">
-        <div className="absolute top-0 left-0 w-1 h-full bg-blue-500 group-hover:w-2 transition-all"></div>
-        <div className="flex items-start gap-4">
-          <div className={`p-3 rounded-xl ${searching || parsingResume ? 'bg-blue-500 animate-pulse' : 'bg-slate-800'} text-white shadow-lg`}>
-            {searching || parsingResume ? <Loader2 className="h-6 w-6 animate-spin" /> : <Search className="h-6 w-6" />}
-          </div>
-          <div className="flex-1 text-left">
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-blue-400">Agentic Engine v1.0</span>
-              <div className="h-1.5 w-1.5 rounded-full bg-green-500 animate-pulse"></div>
-            </div>
-            <p className="text-slate-300 font-mono text-sm leading-relaxed">
-              <span className="text-blue-500 mr-2">$</span>
-              {agentStatus}
-            </p>
-          </div>
+    <article className="rounded-2xl border border-slate-200 bg-white p-5 text-left">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-bold text-slate-900">{job.job_title || 'Untitled posting'}</h3>
+          <p className="text-sm text-slate-600">{[job.company, job.location, job.level].filter(Boolean).join(' · ')}</p>
+          {job.is_active === false && <p className="mt-1 text-sm text-amber-800">Posting may be closed</p>}
         </div>
+        <span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-800">
+          {job.resume_score === null ? 'No fit score' : `Estimated fit ${job.resume_score}/100`}
+        </span>
       </div>
 
-      {/* BASE RESUME SECTION */}
-      <div className="w-full bg-white p-6 rounded-3xl shadow-2xl shadow-blue-100/50 border border-slate-100 text-left">
-        <div className="flex justify-between items-center mb-4">
-          <div>
-            <h3 className="text-xl font-bold text-slate-900">Your Professional Profile</h3>
-            <p className="text-sm text-slate-500">Upload your PDF resume to let the AI agent understand your background.</p>
-          </div>
-          <label className={`cursor-pointer bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg shadow-blue-200 ${parsingResume ? 'opacity-50 cursor-not-allowed' : ''}`}>
-            {parsingResume ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4 rotate-180" />}
-            {parsingResume ? 'Parsing...' : 'Upload PDF Resume'}
-            <input type="file" accept=".pdf" className="hidden" onChange={handlePdfUpload} disabled={parsingResume} />
-          </label>
-        </div>
-
-        {baseResume && (
-          <div className="mt-6">
-            <h4 className="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-green-500"></div>
-              Currently Active Profile (JSON)
-            </h4>
-            <textarea
-              value={baseResume}
-              onChange={(e) => setBaseResume(e.target.value)}
-              className="w-full h-48 p-4 bg-slate-50 border border-slate-200 rounded-xl font-mono text-[12px] focus:ring-2 focus:ring-blue-500 focus:outline-none mb-4"
-            />
-            <button
-              onClick={handleSaveResume}
-              disabled={savingResume}
-              className="bg-slate-900 hover:bg-slate-800 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 transition-all disabled:opacity-50"
-            >
-              {savingResume ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              Save Changes
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* SEARCH BAR */}
-      <div className="w-full bg-white p-6 rounded-3xl shadow-2xl shadow-blue-100/50 border border-slate-100 flex flex-col md:flex-row gap-4 items-center">
-        <div className="flex-1 flex items-center bg-slate-50 rounded-xl px-4 py-2 border border-slate-200 focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-transparent transition-all">
-          <Search className="text-slate-400 mr-2 h-5 w-5" />
-          <input
-            type="text"
-            placeholder="What job should I find for you?"
-            className="w-full bg-transparent border-none focus:outline-none text-slate-700 font-medium"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-          />
-        </div>
-
-        <button
-          onClick={handleSearch}
-          disabled={searching}
-          className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-4 rounded-xl font-bold flex items-center transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-blue-200 active:scale-95"
-        >
-          {searching ? 'Processing...' : 'Find Jobs'}
+      {job.score_reasoning && job.resume_score !== null && (
+        <details className="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-slate-700">
+          <summary className="cursor-pointer font-semibold text-blue-800">Why this score?</summary>
+          <p className="mt-2">{job.score_reasoning.reasoning}</p>
+          {!!job.score_reasoning.matched_skills?.length && <p className="mt-2"><strong>Matches</strong> {job.score_reasoning.matched_skills.join(', ')}</p>}
+          {!!job.score_reasoning.missing_skills?.length && <p className="mt-2"><strong>Gaps</strong> {job.score_reasoning.missing_skills.join(', ')}</p>}
+        </details>
+      )}
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        {link && <a className={secondary + ' inline-flex items-center gap-2'} href={link} target="_blank" rel="noreferrer">
+          View posting <ExternalLink size={14} />
+        </a>}
+        <button type="button" className={secondary} disabled={!job.description || previewing} onClick={preview}>
+          {previewing ? 'Preparing preview…' : 'Preview tailored resume'}
         </button>
+        <label className="text-sm font-medium text-slate-700">Application stage
+          <select className={field} value={applicationStatuses.includes(job.status as ApplicationStatus)
+            ? job.status ?? 'new' : 'new'} disabled={busy}
+            onChange={event => void update({ status: event.target.value as ApplicationStatus })}>
+            {applicationStatuses.map(status => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
+          </select>
+        </label>
+      </div>
+      <details className="mt-3 text-sm text-slate-700">
+        <summary className="cursor-pointer font-medium">Application notes</summary>
+        <textarea aria-label="Application notes" className={field + ' mt-2'} rows={2} maxLength={2000}
+          value={notes} onChange={event => setNotes(event.target.value)} />
+        <button type="button" className={secondary} disabled={busy || notes === (job.notes ?? '')}
+          onClick={() => void update({ notes })}>Save note</button>
+      </details>
+      {message && <p role="status" className="mt-2 text-sm text-slate-700">{message}</p>}
+    </article>
+  );
+}
+
+export default function Dashboard({ userId, onSessionExpired }: { userId: string; onSessionExpired: () => void }) {
+  const [filters, setFilters] = useState(initialFilters);
+  const [profile, setProfile] = useState<Profile | null>();
+  const [demoMode, setDemoMode] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [run, setRun] = useState<SearchRun | null>(null);
+  const [view, setView] = useState<'search' | 'history'>('search');
+  const [results, setResults] = useState<JobPage | null>(null);
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [draft, setDraft] = useState<{ resume: Draft; job: Job } | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [draftError, setDraftError] = useState('');
+  const runId = run?.id;
+  const previewSection = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!draft) return;
+    previewSection.current?.focus({ preventScroll: true });
+    previewSection.current?.scrollIntoView({ block: 'nearest' });
+  }, [draft]);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    let active = true;
+    api.get<{ run: SearchRun | null }>('/searches/latest', abort.signal)
+      .then(({ data }) => {
+        if (!active || !data.run) return;
+        const latest = data.run;
+        setRun(current => current ?? latest);
+        setFilters(current => current.query ? current : {
+          query: latest.query, location: latest.location, posted: latest.posted, work_mode: latest.work_mode,
+        });
+      }).catch(err => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) onSessionExpired();
+        else setNotice(errorMessage(err, 'Could not restore the latest search.'));
+      });
+    api.get<{ baseResume: { resume_data: Profile } | null; demoMode: boolean }>(`/resume/${userId}`, abort.signal)
+      .then(({ data }) => {
+        if (active) {
+          setProfile(data.baseResume?.resume_data ?? null);
+          setDemoMode(data.demoMode);
+        }
+      }).catch(err => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) onSessionExpired();
+        else setProfileError(errorMessage(err, 'Could not load your resume profile.'));
+      });
+    return () => {
+      active = false;
+      abort.abort();
+    };
+  }, [userId, onSessionExpired]);
+
+  useEffect(() => {
+    if (view === 'search' && !runId) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+    const refresh = async () => {
+      const path = view === 'search' ? `/searches/${runId}` : `/jobs/${userId}`;
+      try {
+        const { data } = await api.get<JobPage & { run?: SearchRun }>(`${path}?page=${page}&limit=10`, abort.signal);
+        if (abort.signal.aborted) return;
+        failures = 0;
+        setNotice('');
+        setResults(data);
+        if (data.run) {
+          setRun(data.run);
+          if (running(data.run)) timer = setTimeout(refresh, 2_500);
+        }
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          onSessionExpired();
+          return;
+        }
+        setNotice(errorMessage(err, 'Could not refresh results. Your search may still be running.'));
+        failures++;
+        if (view === 'search' && failures < 4) {
+          timer = setTimeout(refresh, Math.min(2_500 * 2 ** failures, 15_000));
+        }
+      }
+    };
+    void refresh();
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+    };
+  }, [view, runId, page, revision, userId, onSessionExpired]);
+
+  async function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError('');
+    try {
+      const { data } = await api.post<{ run: SearchRun }>('/scrape', filters);
+      if (data.run.id !== runId || view !== 'search') setResults(null);
+      setRun(data.run);
+      setView('search');
+      setPage(1);
+      setRevision(current => current + 1);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onSessionExpired();
+      else setError(errorMessage(err, 'Could not start a search. Try again.'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function changeView(next: typeof view) {
+    if (next === view) return;
+    setResults(null);
+    setNotice('');
+    setPage(1);
+    setView(next);
+  }
+
+  async function preview(job: Job) {
+    const { data } = await api.post<{ customizedResume: Draft }>(`/jobs/${encodeURIComponent(job.job_id)}/tailor`);
+    setDraftError('');
+    setDraft({ resume: data.customizedResume, job });
+  }
+
+  async function download() {
+    if (!draft) return;
+    setDraftError('');
+    setDownloading(true);
+    try {
+      const blob = await api.postBlob(`/jobs/${encodeURIComponent(draft.job.job_id)}/resume.pdf`, { draftId: draft.resume.id });
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = 'tailored-resume.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (error) {
+      setDraftError(errorMessage(error, 'Could not download the PDF.'));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="w-full space-y-5 text-left">
+      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <h1 className="mb-4 text-2xl font-bold text-slate-900">Find jobs</h1>
+        {demoMode && <p className="mb-4 text-sm text-slate-600">Demo mode uses fictional jobs and skill-based scores. Try “Frontend Developer” in India.</p>}
+        <form className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-5" onSubmit={search}>
+          <label className="text-sm font-medium">Job title
+            <input className={field} required maxLength={120} value={filters.query}
+              onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Frontend developer" />
+          </label>
+          <label className="text-sm font-medium">Location
+            <input className={field} required maxLength={120} value={filters.location}
+              onChange={event => setFilters({ ...filters, location: event.target.value })} />
+          </label>
+          <label className="text-sm font-medium">Work mode
+            <select className={field} value={filters.work_mode}
+              onChange={event => setFilters({ ...filters, work_mode: event.target.value as WorkMode })}>
+              <option value="any">Any</option><option value="remote">Remote</option>
+              <option value="hybrid">Hybrid</option><option value="onsite">On-site</option>
+            </select>
+          </label>
+          <label className="text-sm font-medium">Date posted
+            <select className={field} value={filters.posted}
+              onChange={event => setFilters({ ...filters, posted: event.target.value as DateRange })}>
+              <option value="week">Past week</option><option value="day">Past 24 hours</option><option value="month">Past month</option>
+            </select>
+          </label>
+          <button className={primary + ' inline-flex items-center justify-center gap-2'} disabled={submitting || !filters.query.trim() || !filters.location.trim()}>
+            <Search size={16} /> {submitting ? 'Starting…' : 'Search'}
+          </button>
+        </form>
+        {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+      </section>
+
+      <div className="flex gap-2">
+        <button type="button" className={view === 'search' ? primary : secondary}
+          aria-pressed={view === 'search'} onClick={() => changeView('search')}>Current search</button>
+        <button type="button" className={view === 'history' ? primary : secondary}
+          aria-pressed={view === 'history'} onClick={() => changeView('history')}>My jobs</button>
       </div>
 
-      {hasSearched && (
-        <div className="w-full bg-white p-8 rounded-2xl shadow-xl shadow-slate-200/50 border border-slate-100 animate-in fade-in slide-in-from-bottom-4 duration-500">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-              Recent Discoveries
-              <span className="text-slate-400 font-normal">for "{activeQuery || 'Your Search'}"</span>
-            </h2>
-            {!searching && jobs.length > 0 && (
-              <div className="text-sm font-bold text-blue-600 bg-blue-50 px-4 py-1.5 rounded-full border border-blue-100">
-                {jobs.length} Found
-              </div>
-            )}
-          </div>
-
-          <div className="overflow-x-auto rounded-xl border border-slate-100">
-            <table className="w-full text-sm text-left text-slate-600">
-              <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-100">
-                <tr>
-                  <th scope="col" className="px-6 py-4 font-semibold">Company</th>
-                  <th scope="col" className="px-6 py-4 font-semibold">Job Title</th>
-                  <th scope="col" className="px-6 py-4 font-semibold text-center">Score</th>
-                  <th scope="col" className="px-6 py-4 font-semibold text-center">LinkedIn</th>
-                  <th scope="col" className="px-6 py-4 font-semibold text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center">
-                      {searching ? (
-                        <div className="flex flex-col items-center gap-3">
-                          <Loader2 className="h-8 w-8 animate-spin text-blue-500" />
-                          <p className="text-slate-500 italic font-medium animate-pulse">
-                            Agent is hunting for "{activeQuery}" leads...
-                          </p>
-                        </div>
-                      ) : (
-                        <p className="text-slate-400">No jobs found. Try a different query!</p>
-                      )}
-                    </td>
-                  </tr>
-                )}
-                {jobs.map((job) => (
-                  <tr key={job.job_id} className="border-b border-slate-50 hover:bg-blue-50/20 transition-colors group">
-                    <td className="px-6 py-4 font-semibold text-slate-900">{job.company}</td>
-                    <td className="px-6 py-4">{job.job_title}</td>
-                    <td className="px-6 py-4 text-center font-bold">
-                      {job.resume_score !== null ? (
-                        <span
-                          title={job.score_reasoning?.reasoning || undefined}
-                          className={`px-2 py-1 rounded-md cursor-help ${job.resume_score >= 80 ? 'bg-green-100 text-green-700' : job.resume_score >= 50 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}
-                        >
-                          {job.resume_score}%
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">Pending</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-center">
-                      <a href={`https://www.linkedin.com/jobs/view/${job.job_id.split('_')[0]}/`} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline font-medium inline-flex items-center gap-1">
-                        Post <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                       <button 
-                         className="bg-slate-900 text-white px-4 py-2 rounded-lg text-xs font-bold hover:bg-blue-600 transition-all flex items-center gap-1 ml-auto disabled:opacity-50"
-                         onClick={() => handleTailorResume(job.job_id, job.company)}
-                         disabled={tailoringJobId === job.job_id}
-                       >
-                         {tailoringJobId === job.job_id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                         Tailor Resume
-                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+      {view === 'search' && run && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4" aria-live="polite">
+          <h2 className="font-bold text-slate-900">{statusLabels[run.status]}</h2>
+          <p className="text-sm text-slate-700">{run.query} · {run.location} · {run.found} found · {run.saved} saved · {run.scored} scored</p>
+          {run.message && <p className="mt-1 text-sm text-slate-700">{run.message}</p>}
+        </section>
+      )}
+      {notice && (
+        <div className="flex items-center gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">
+          {notice}
+          <button className={secondary} onClick={() => setRevision(current => current + 1)}>Refresh</button>
         </div>
       )}
+
+      {draft && (
+        <section ref={previewSection} tabIndex={-1} className="rounded-xl border border-blue-200 bg-blue-50 p-5" aria-label="Tailored resume preview">
+          <div className="flex flex-wrap justify-between gap-2">
+            <h2 className="font-bold text-slate-900">Resume preview for {draft.job.job_title}</h2>
+            <button type="button" className={secondary} onClick={() => setDraft(null)}>Close</button>
+          </div>
+          <p className="mt-3 text-sm text-slate-600">Review the generated summary and skill order before downloading.</p>
+          <h3 className="mt-3 font-semibold text-slate-900">{draft.resume.name}</h3>
+          <p className="text-sm text-slate-700">{draft.resume.summary}</p>
+          <p className="mt-2 text-sm text-slate-700"><strong>Skills</strong> {draft.resume.skills.join(', ') || 'None listed'}</p>
+          <button type="button" className={primary + ' mt-4'} disabled={downloading} onClick={download}>
+            {downloading ? 'Preparing PDF…' : 'Download reviewed PDF'}
+          </button>
+          {draftError && <p role="alert" className="mt-2 text-sm text-red-700">{draftError}</p>}
+        </section>
+      )}
+
+      {view === 'search' && run && !results?.jobs.length && running(run) && (
+        <p className="text-sm text-slate-600">Postings will appear here as they arrive.</p>
+      )}
+      {view === 'history' && results?.pagination.total === 0 && <p className="text-sm text-slate-600">Jobs you find will appear here.</p>}
+      <div className="grid gap-3 lg:grid-cols-2">
+        {results?.jobs.map(job => (
+          <JobCard key={job.job_id} job={job} onPreview={preview} onUpdate={updated => setResults(current =>
+            current ? { ...current, jobs: current.jobs.map(item => item.job_id === updated.job_id ? updated : item) } : current
+          )} />
+        ))}
+      </div>
+      {results && results.pagination.totalPages > 1 && (
+        <nav aria-label="Results pages" className="flex items-center justify-center gap-3 text-sm text-slate-700">
+          <button className={secondary} disabled={page <= 1} onClick={() => setPage(current => current - 1)}>Previous</button>
+          <span>Page {page} of {results.pagination.totalPages}</span>
+          <button className={secondary} disabled={page >= results.pagination.totalPages} onClick={() => setPage(current => current + 1)}>Next</button>
+        </nav>
+      )}
+      {profile !== undefined && <ProfileEditor initialProfile={profile} demoMode={demoMode} />}
+      {profileError && <p role="alert" className="text-sm text-red-700">{profileError}</p>}
     </div>
   );
 }

@@ -12,6 +12,9 @@ router.get('/status', authenticate, jobController.getAgentStatus);
 router.get('/jobs/:user_id', authenticate, authorizeOwner, jobController.getJobs);
 router.post('/jobs/:job_id/tailor', authenticate, jobController.tailorResume);
 router.post('/jobs/:job_id/resume.pdf', authenticate, jobController.downloadTailoredPdf);
+router.get('/searches/latest', authenticate, jobController.getLatestSearch);
+router.get('/searches/:run_id', authenticate, jobController.getSearch);
+router.patch('/jobs/:job_id', authenticate, jobController.trackJob);
 router.post('/scrape', authenticate, jobController.triggerScrape);
 
 router.get('/preferences/:user_id', authenticate, authorizeOwner, preferencesController.getPreferences);

@@ -3,7 +3,7 @@ import puppeteer, { Browser } from 'puppeteer';
 /**
  * Manages a single shared headless Chromium instance for the whole process.
  * Launching a browser is expensive, so we reuse one Browser and open/close
- * lightweight pages per task. Both the scraper and the PDF generator share it.
+ * lightweight pages for PDF rendering.
  */
 let browserPromise: Promise<Browser> | null = null;
 
@@ -11,14 +11,14 @@ const LAUNCH_ARGS = [
   '--no-sandbox',
   '--disable-setuid-sandbox',
   '--disable-dev-shm-usage',
-  '--disable-gpu',
-  '--disable-blink-features=AutomationControlled',
+  '--disable-background-networking',
 ];
 
 export async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = puppeteer.launch({
       headless: true,
+      timeout: 10_000,
       args: LAUNCH_ARGS,
     });
 

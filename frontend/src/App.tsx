@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Dashboard from "./Dashboard";
 import Auth from "./Auth";
 
@@ -13,11 +13,11 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
-  const handleSignOut = () => {
+  const handleSignOut = useCallback(() => {
     localStorage.removeItem('token');
     localStorage.removeItem('user_id');
     setIsAuthenticated(false);
-  };
+  }, []);
 
   const handleAuth = () => {
     setIsAuthenticated(true);
@@ -47,15 +47,15 @@ export default function App() {
         {!isAuthenticated ? (
           <>
             <h2 className="text-5xl font-extrabold text-slate-900 tracking-tight mb-6 mt-10">
-              The Autonomous AI <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">Job Agent</span>
+              Find roles that <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">fit your experience</span>
             </h2>
             <p className="text-xl text-slate-600 mb-6 leading-relaxed max-w-3xl">
-              Automate your job search. JobPilot scrapes, scores, and customizes your resume for perfect matches while you sleep.
+              Search postings, see how your experience matches the requirements, and review a tailored resume before you apply.
             </p>
             <Auth onAuth={handleAuth} />
           </>
         ) : (
-          <Dashboard />
+          <Dashboard userId={localStorage.getItem('user_id') ?? ''} onSessionExpired={handleSignOut} />
         )}
       </main>
     </div>

@@ -17,12 +17,14 @@ model User {
   customized_resumes CustomizedResume[]
   base_resumes     BaseResume[]
   preferences      UserPreference?
+  search_runs      SearchRun[]
 
   @@map("users")
 }
 
 model Job {
-  job_id             String            @id
+  job_id             String            @id @default(uuid())
+  posting_id         String?
   company            String?
   job_title          String?
   level              String?
@@ -33,6 +35,8 @@ model Job {
   application_date   DateTime?         @db.Timestamptz(6)
   resume_score       Int?              @db.SmallInt
   score_reasoning    Json?
+  score_key          String?
+  draft_key          String?
   notes              String?
   scraped_at         DateTime?         @default(now()) @db.Timestamptz(6)
   last_checked       DateTime?         @default(now()) @db.Timestamptz(6)
@@ -46,7 +50,10 @@ model Job {
 
   user               User?             @relation(fields: [user_id], references: [id])
   customized_resume  CustomizedResume? @relation(fields: [customized_resume_id], references: [id], onUpdate: Cascade, onDelete: SetNull)
+  search_results     SearchResult[]
 
+  @@unique([user_id, provider, posting_id])
+  @@index([user_id, resume_score, scraped_at])
   @@index([company])
   @@index([is_active])
   @@index([job_title])
@@ -55,6 +62,67 @@ model Job {
   @@index([scraped_at])
   @@index([status])
   @@map("jobs")
+}
+
+model PostingCache {
+  provider    String
+  posting_id  String
+  company     String
+  job_title   String
+  level       String?
+  location    String?
+  description String?
+  fetched_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([provider, posting_id])
+  @@map("posting_cache")
+}
+
+enum SearchStatus {
+  queued
+  fetching
+  scoring
+  completed
+  partial
+  failed
+}
+
+model SearchRun {
+  id          String       @id @default(uuid()) @db.Uuid
+  user_id     String       @db.Uuid
+  query       String
+  location    String
+  work_mode   String
+  posted      String
+  status      SearchStatus @default(queued)
+  message     String?
+  found       Int          @default(0)
+  saved       Int          @default(0)
+  scored      Int          @default(0)
+  attempts    Int          @default(0)
+  lease_until DateTime?    @db.Timestamptz(6)
+  created_at  DateTime     @default(now()) @db.Timestamptz(6)
+  started_at  DateTime?    @db.Timestamptz(6)
+  first_result_at DateTime? @db.Timestamptz(6)
+  finished_at DateTime?    @db.Timestamptz(6)
+
+  user        User           @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  results     SearchResult[]
+
+  @@index([user_id, created_at])
+  @@index([status, lease_until, created_at])
+  @@map("search_runs")
+}
+
+model SearchResult {
+  run_id String @db.Uuid
+  job_id String
+  run    SearchRun @relation(fields: [run_id], references: [id], onDelete: Cascade)
+  job    Job       @relation(fields: [job_id], references: [job_id], onDelete: Cascade)
+
+  @@id([run_id, job_id])
+  @@index([job_id])
+  @@map("search_results")
 }
 
 model CustomizedResume {

@@ -1,101 +1,79 @@
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
+import { DEMO_MODE } from '../config';
 import { prisma } from '../lib/prisma';
 import { primaryClient as llmClient } from '../services/llmService';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { logger } from '../utils/logger';
-import { z } from 'zod';
-
-const ResumeSchema = z.object({
-  name: z.string().nullish().transform(v => v ?? 'N/A'),
-  email: z.string().nullish().transform(v => v ?? 'N/A'),
-  phone: z.string().nullish().transform(v => v ?? 'N/A'),
-  location: z.string().nullish().transform(v => v ?? 'N/A'),
-  summary: z.string().nullish().transform(v => v ?? 'N/A'),
-  skills: z.array(z.string()).nullish().transform(v => v ?? []),
-  experience: z.array(z.object({
-    job_title: z.string().nullish().transform(v => v ?? 'N/A'),
-    company: z.string().nullish().transform(v => v ?? 'N/A'),
-    start_date: z.string().nullish().transform(v => v ?? 'N/A'),
-    end_date: z.string().nullish().transform(v => v ?? 'N/A'),
-    location: z.string().nullish().transform(v => v ?? 'N/A'),
-    description: z.string().nullish().transform(v => v ?? 'N/A')
-  })).nullish().transform(v => v ?? []),
-  education: z.array(z.object({
-    degree: z.string().nullish().transform(v => v ?? 'N/A'),
-    institution: z.string().nullish().transform(v => v ?? 'N/A'),
-    year: z.string().nullish().transform(v => v ?? 'N/A')
-  })).nullish().transform(v => v ?? []),
-  projects: z.array(z.object({
-    name: z.string().nullish().transform(v => v ?? 'N/A'),
-    description: z.string().nullish().transform(v => v ?? 'N/A'),
-    url: z.string().nullish().transform(v => v ?? 'N/A')
-  })).nullish().transform(v => v ?? [])
-});
+import { ResumeSchema } from '../services/resumeProfile';
 
 export const getBaseResume = async (req: AuthRequest, res: Response) => {
   const user_id = req.user!.userId;
-  try {
-    const baseResume = await prisma.baseResume.findFirst({
-      where: { user_id }
-    });
-    res.json({ baseResume });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
+  const baseResume = await prisma.baseResume.findFirst({
+    where: { user_id }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+  });
+  const parsed = ResumeSchema.safeParse(baseResume?.resume_data);
+  res.json({
+    baseResume: baseResume && parsed.success ? { ...baseResume, resume_data: parsed.data } : null,
+    demoMode: DEMO_MODE,
+  });
 };
 
 export const updateBaseResume = async (req: AuthRequest, res: Response) => {
   const user_id = req.user!.userId;
-  const { resume_data } = req.body;
+  const parsed = ResumeSchema.safeParse(req.body?.resume_data);
+  if (!parsed.success) return res.status(400).json({ error: 'Enter a valid resume profile.' });
+  const resume_data = parsed.data;
 
-  try {
-    const existing = await prisma.baseResume.findFirst({
-      where: { user_id }
+  const baseResume = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${user_id}::uuid FOR UPDATE`;
+    const existing = await tx.baseResume.findFirst({
+      where: { user_id }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
-
-    let baseResume;
-    if (existing) {
-      baseResume = await prisma.baseResume.update({
-        where: { id: existing.id },
-        data: { resume_data }
-      });
-    } else {
-      baseResume = await prisma.baseResume.create({
-        data: {
-          user_id,
-          resume_data
-        }
-      });
+    const previous = ResumeSchema.safeParse(existing?.resume_data);
+    if (existing && previous.success && JSON.stringify(previous.data) === JSON.stringify(resume_data)) {
+      return existing;
     }
-
-    res.json({ baseResume });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
+    const saved = existing
+      ? await tx.baseResume.update({ where: { id: existing.id }, data: { resume_data, updated_at: new Date() } })
+      : await tx.baseResume.create({ data: { user_id, resume_data } });
+    await tx.job.updateMany({
+      where: { user_id },
+      data: { resume_score: null, score_key: null, score_reasoning: Prisma.DbNull, draft_key: null },
+    });
+    return saved;
+  });
+  res.json({ baseResume });
 };
 
 export const uploadAndParseResume = async (req: AuthRequest, res: Response) => {
   const user_id = req.user!.userId;
-  const { fileBase64 } = req.body;
+  if (DEMO_MODE) return res.status(409).json({ error: 'Use the sample profile or enter a profile manually in demo mode.' });
+  const fileBase64 = req.body?.fileBase64;
 
-  if (!fileBase64) {
-    return res.status(400).json({ error: 'fileBase64 is required' });
+  if (typeof fileBase64 !== 'string' || !fileBase64 || fileBase64.length > 8_000_000) {
+    return res.status(400).json({ error: 'Upload a PDF smaller than 6 MB.' });
   }
 
-  let parser: any = null;
+  let parser: { destroy(): Promise<void> } | null = null;
   try {
     logger.info({ user_id }, 'Starting PDF resume parsing');
     // 1. Extract text from PDF
     const buffer = Buffer.from(fileBase64, 'base64');
 
-    const { PDFParse } = require('pdf-parse');
-    parser = new PDFParse({ data: buffer });
-    const result = await parser.getText();
+    if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+      return res.status(400).json({ error: 'Upload a valid PDF file.' });
+    }
+
+    const { PDFParse } = await import('pdf-parse');
+    const document = new PDFParse({ data: buffer });
+    parser = document;
+    const result = await document.getText();
     const rawText = result.text;
     logger.debug({ length: rawText?.length || 0 }, 'Extracted resume text');
 
     if (!rawText || rawText.trim().length === 0) {
-      return res.status(400).json({ error: 'Could not extract text from PDF' });
+      return res.status(400).json({ error: 'This PDF has no selectable text. Upload a text-based PDF or enter your profile manually.' });
     }
 
     // 2. Use LLM to structure the resume
@@ -137,7 +115,7 @@ export const uploadAndParseResume = async (req: AuthRequest, res: Response) => {
       }
       
       --- RAW RESUME TEXT ---
-      ${rawText}
+      ${rawText.slice(0, 40_000)}
     `;
 
     const structuredData = await llmClient.generateContent(
@@ -148,30 +126,10 @@ export const uploadAndParseResume = async (req: AuthRequest, res: Response) => {
     );
     logger.info('LLM structured resume data received');
 
-    // 3. Save or update BaseResume
-    const existing = await prisma.baseResume.findFirst({
-      where: { user_id }
-    });
-
-    let baseResume;
-    if (existing) {
-      baseResume = await prisma.baseResume.update({
-        where: { id: existing.id },
-        data: { resume_data: structuredData as any }
-      });
-    } else {
-      baseResume = await prisma.baseResume.create({
-        data: {
-          user_id,
-          resume_data: structuredData as any
-        }
-      });
-    }
-
-    res.json({ baseResume, structuredData });
+    res.json({ structuredData });
   } catch (error: any) {
     logger.error({ err: error }, 'Error parsing PDF resume');
-    res.status(500).json({ error: error.message || 'Unknown error during resume parsing' });
+    res.status(500).json({ error: 'Could not parse this resume. Try again or enter your profile manually.' });
   } finally {
     if (parser) {
       try {

@@ -175,9 +175,10 @@ export async function generateResumePdf(resume: ResumeForPdf): Promise<Buffer> {
   const html = buildResumeHtml(resume);
 
   return withPage(async page => {
-    await page.setContent(html, { waitUntil: 'networkidle0' });
+    await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
     const pdf = await page.pdf({
       format: 'A4',
+      timeout: 10_000,
       printBackground: true,
       margin: { top: '0', bottom: '0', left: '0', right: '0' },
     });

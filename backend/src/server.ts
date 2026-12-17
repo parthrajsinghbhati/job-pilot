@@ -8,8 +8,8 @@ import authRoutes from './routes/authRoutes';
 import * as config from './config';
 import { logger } from './utils/logger';
 import { jobQueue } from './services/jobQueue';
-import { markExpiredJobs, checkJobActivity, deleteOldInactiveJobs } from './services/jobManagerService';
-import { scoreJobs } from './services/scoreService';
+import { markExpiredJobs, checkJobActivity } from './services/jobManagerService';
+import { stopSearchWorker, wakeSearchWorker } from './services/searchRuns';
 import { closeBrowser } from './services/browserManager';
 import { prisma } from './lib/prisma';
 import { errorHandler } from './middleware/errorHandler';
@@ -82,23 +82,19 @@ const server = app.listen(port, () => {
 const maintenanceTimer = setInterval(() => {
   jobQueue.enqueue('job-maintenance', async () => {
     await markExpiredJobs();
-    await checkJobActivity();
-    await deleteOldInactiveJobs();
+    if (!config.DEMO_MODE) await checkJobActivity();
   });
 }, 24 * 60 * 60 * 1000);
 
-// Job scoring every hour (all users).
-const scoringTimer = setInterval(() => {
-  jobQueue.enqueue('scheduled-scoring', async () => {
-    await scoreJobs();
-  });
-}, 60 * 60 * 1000);
+const searchTimer = setInterval(wakeSearchWorker, 2_000);
+wakeSearchWorker();
 
 // --- Graceful shutdown ---
 async function shutdown(signal: string) {
   logger.info({ signal }, 'shutting down');
   clearInterval(maintenanceTimer);
-  clearInterval(scoringTimer);
+  clearInterval(searchTimer);
+  stopSearchWorker();
   server.close();
   try {
     await closeBrowser();
