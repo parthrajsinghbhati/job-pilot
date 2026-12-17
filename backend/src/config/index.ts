@@ -79,8 +79,12 @@ export function validateConfig(): void {
 }
 
 export const DEMO_MODE = process.env.JOB_SOURCE === 'sample';
-export const LLM_MODEL = process.env.LLM_MODEL || 'llama-3.3-70b-versatile';
-export const LLM_SCORE_MODEL = process.env.LLM_SCORE_MODEL || 'llama-3.1-8b-instant';
+function currentModel(configured: string | undefined, retired: string, replacement: string) {
+  return configured && configured !== retired ? configured : replacement;
+}
+
+export const LLM_MODEL = currentModel(process.env.LLM_MODEL, 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b');
+export const LLM_SCORE_MODEL = currentModel(process.env.LLM_SCORE_MODEL, 'llama-3.1-8b-instant', 'openai/gpt-oss-20b');
 export const SCORE_MAX_DESCRIPTION_CHARS = 2500;
 export const LLM_MAX_RPM = 30;
 export const JOB_EXPIRY_DAYS = 30;

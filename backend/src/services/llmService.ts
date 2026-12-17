@@ -48,6 +48,8 @@ class LLMClient {
             { role: 'user', content: prompt },
           ],
           model: this.model,
+          reasoning_effort: this.model.startsWith('openai/gpt-oss-') ? 'low' : undefined,
+          max_completion_tokens: this.model === config.LLM_SCORE_MODEL ? 700 : 4500,
           temperature,
           response_format: { type: 'json_object' },
         }, { signal });
