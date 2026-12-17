@@ -23,6 +23,7 @@ export interface Posting {
   location: string | null;
   level: string | null;
   description: string | null;
+  posted_at?: Date;
 }
 
 export interface Listing {
@@ -40,12 +41,25 @@ export class ProviderError extends Error {
   }
 }
 
+let linkedinRetryAt = 0;
+
+function retryAfterTime(header: string | null) {
+  const now = Date.now();
+  const seconds = header && /^\d+$/.test(header) ? Number(header) : null;
+  const retryAt = seconds === null ? Date.parse(header ?? '') : now + seconds * 1000;
+  return Number.isFinite(retryAt) ? Math.max(now + 1_000, retryAt) : now + 60_000;
+}
+
 async function fetchHtml(url: string, deadline: AbortSignal): Promise<string> {
   for (let attempt = 0; ; attempt++) {
+    if (Date.now() < linkedinRetryAt) throw new ProviderError('LinkedIn is rate limiting requests', 429);
     const signal = AbortSignal.any([deadline, AbortSignal.timeout(5_000)]);
     try {
       const response = await fetch(url, { signal, redirect: 'manual' });
       if (!response.ok) {
+        if (response.status === 429) {
+          linkedinRetryAt = Math.max(linkedinRetryAt, retryAfterTime(response.headers.get('retry-after')));
+        }
         await response.body?.cancel();
         throw new ProviderError('Job source request failed', response.status);
       }

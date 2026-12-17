@@ -69,8 +69,8 @@ export function validateConfig(): void {
     errors.push('LLM_API_KEY (or GROQ_API_KEY) is required.');
   }
 
-  if (process.env.JOB_SOURCE && !['linkedin', 'sample'].includes(process.env.JOB_SOURCE)) {
-    errors.push('JOB_SOURCE must be linkedin or sample.');
+  if (process.env.JOB_SOURCE && !['auto', 'ashby', 'linkedin', 'sample'].includes(process.env.JOB_SOURCE)) {
+    errors.push('JOB_SOURCE must be auto, ashby, linkedin, or sample.');
   }
 
   if (errors.length > 0) {
@@ -78,7 +78,8 @@ export function validateConfig(): void {
   }
 }
 
-export const DEMO_MODE = process.env.JOB_SOURCE === 'sample';
+export const JOB_SOURCE = process.env.JOB_SOURCE || 'auto';
+export const DEMO_MODE = JOB_SOURCE === 'sample';
 function currentModel(configured: string | undefined, retired: string, replacement: string) {
   return configured && configured !== retired ? configured : replacement;
 }

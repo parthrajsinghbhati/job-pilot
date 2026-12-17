@@ -8,12 +8,12 @@ import { digest, getResumeProfile, professionalEvidence } from '../services/scor
 import { generateResumePdf } from '../services/pdfService';
 import { searchSchema } from '../services/scraperService';
 import { wakeSearchWorker } from '../services/searchRuns';
-import { DEMO_MODE, LLM_MODEL } from '../config';
+import { JOB_SOURCE, LLM_MODEL } from '../config';
 import { sampleFit } from '../services/sampleJobs';
 import { logger } from '../utils/logger';
 
 export const getHealth = (_req: Request, res: Response) => {
-  res.json({ status: 'ok', node: process.version, job_source: DEMO_MODE ? 'sample' : 'linkedin' });
+  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE });
 };
 
 export const getReady = async (_req: Request, res: Response) => {

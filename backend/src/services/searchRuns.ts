@@ -1,16 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type SearchRun } from '@prisma/client';
-import { DEMO_MODE } from '../config';
+import { DEMO_MODE, JOB_SOURCE } from '../config';
+import { searchAshby } from './ashbyService';
 import { sampleListings, samplePosting } from './sampleJobs';
 import { prisma } from '../lib/prisma';
 import { logger } from '../utils/logger';
 import { mapWithConcurrency } from '../utils/concurrency';
-import { fetchListingPage, fetchPosting, logPostingFailure, ProviderError, searchSchema, type Listing, type Posting } from './scraperService';
+import { fetchListingPage, fetchPosting, logPostingFailure, ProviderError, searchSchema, type Listing, type Posting, type SearchInput } from './scraperService';
 import { scoreJobIds } from './scoreService';
 
 const leaseMs = 120_000;
 const maxAttempts = 2;
-const provider = DEMO_MODE ? 'sample' : 'linkedin';
+type Provider = 'ashby' | 'linkedin' | 'sample';
+
+interface SearchAttempt {
+  found: number;
+  descriptions: number;
+  available: boolean;
+  warnings: string[];
+}
 const active = ['fetching', 'scoring'] as const;
 
 function claimFilter(run: SearchRun): Prisma.SearchRunWhereInput {
@@ -50,7 +58,7 @@ async function updateRun(run: SearchRun, data: Prisma.SearchRunUpdateManyMutatio
   if (!result.count) throw new Error('Search lease lost');
 }
 
-async function savePostings(run: SearchRun, postings: Posting[], confirmedOpen = false) {
+async function savePostings(run: SearchRun, provider: Provider, postings: Posting[], confirmedOpen = false) {
   if (!postings.length) return;
   const inserts = postings.map(posting => ({ ...posting, job_id: randomUUID() }));
   const descriptionChanged = Prisma.sql`excluded.description IS NOT NULL
@@ -63,10 +71,10 @@ async function savePostings(run: SearchRun, postings: Posting[], confirmedOpen =
     if (!locked.count) throw new Error('Search lease lost');
 
     const jobs = await tx.$queryRaw<{ job_id: string }[]>`
-      INSERT INTO jobs (job_id, user_id, provider, posting_id, company, job_title, level, location, description)
-      SELECT job_id, ${run.user_id}::uuid, ${provider}, posting_id, company, job_title, level, location, description
+      INSERT INTO jobs (job_id, user_id, provider, posting_id, company, job_title, level, location, description, posted_at)
+      SELECT job_id, ${run.user_id}::uuid, ${provider}, posting_id, company, job_title, level, location, description, posted_at
       FROM jsonb_to_recordset(${JSON.stringify(inserts)}::jsonb)
-        AS record(job_id text, posting_id text, company text, job_title text, level text, location text, description text)
+        AS record(job_id text, posting_id text, company text, job_title text, level text, location text, description text, posted_at timestamptz)
       ORDER BY posting_id
       ON CONFLICT (user_id, provider, posting_id) DO UPDATE SET
         company = excluded.company,
@@ -74,7 +82,8 @@ async function savePostings(run: SearchRun, postings: Posting[], confirmedOpen =
         location = COALESCE(excluded.location, jobs.location),
         level = COALESCE(excluded.level, jobs.level),
         description = COALESCE(excluded.description, jobs.description),
-        scraped_at = now(),
+        scraped_at = CASE WHEN ${provider !== 'ashby' || confirmedOpen} THEN now() ELSE jobs.scraped_at END,
+        posted_at = COALESCE(excluded.posted_at, jobs.posted_at),
         last_checked = CASE WHEN ${confirmedOpen} THEN now() ELSE jobs.last_checked END,
         is_active = CASE WHEN ${confirmedOpen} THEN true ELSE jobs.is_active END,
         job_state = CASE WHEN ${confirmedOpen} THEN 'new' ELSE jobs.job_state END,
@@ -97,85 +106,124 @@ async function savePostings(run: SearchRun, postings: Posting[], confirmedOpen =
   });
 }
 
+async function searchLinkedIn(run: SearchRun, input: SearchInput, foundBefore: number): Promise<SearchAttempt> {
+  const provider = DEMO_MODE ? 'sample' : 'linkedin';
+  const listingDeadline = AbortSignal.timeout(15_000);
+  const listings = new Map<string, Listing>();
+  let listingWarning = false;
+  let descriptions = 0;
+  for (const offset of [0, 10]) {
+    let page: Listing[];
+    try {
+      page = DEMO_MODE ? sampleListings(input, offset) : await fetchListingPage(input, offset, listingDeadline);
+    } catch (error) {
+      logger.warn({ runId: run.id, err: error }, 'LinkedIn listing page unavailable');
+      if (offset === 0) {
+        const message = error instanceof ProviderError && error.status === 429
+          ? 'LinkedIn rate-limited this search.'
+          : 'LinkedIn listings were unavailable.';
+        return { found: 0, descriptions: 0, available: false, warnings: [message] };
+      }
+      listingWarning = true;
+      break;
+    }
+    const additions = [];
+    for (const listing of page) {
+      if (listings.size >= 20) break;
+      if (listings.has(listing.posting_id)) continue;
+      listings.set(listing.posting_id, listing);
+      if (listing.card) additions.push(listing.card);
+    }
+    await updateRun(run, { found: foundBefore + listings.size });
+    await savePostings(run, provider, additions);
+    if (page.length < 10 || listings.size >= 20) break;
+  }
+  const recent = await prisma.postingCache.findMany({
+    where: {
+      provider, posting_id: { in: [...listings.keys()] },
+      fetched_at: { gte: new Date(Date.now() - 6 * 60 * 60 * 1000) },
+    },
+  });
+  const cache = new Map(recent.map(posting => [posting.posting_id, posting]));
+  const detailDeadline = AbortSignal.timeout(20_000);
+  const detailStatuses = new Set<number>();
+  let throttled = false;
+  let detailFailures = 0;
+  const entries = [...listings.values()];
+  for (let start = 0; start < entries.length; start += 4) {
+    const batch = entries.slice(start, start + 4);
+    const results = await mapWithConcurrency(batch, 4, async listing => {
+      const cached = cache.get(listing.posting_id);
+      if (cached) return { posting: cached, cached: true };
+      if (throttled || detailDeadline.aborted) return null;
+      try {
+        const posting = DEMO_MODE ? samplePosting(listing.posting_id) : await fetchPosting(listing, detailDeadline);
+        return { posting, cached: false };
+      } catch (error) {
+        if (error instanceof ProviderError && error.status !== undefined) {
+          detailStatuses.add(error.status);
+          if (error.status === 429) throttled = true;
+        }
+        logPostingFailure(listing.posting_id, error);
+        return null;
+      }
+    });
+    const usable = results.filter(result => result !== null);
+    detailFailures += results.length - usable.length;
+    await Promise.all(usable.filter(result => !result.cached).map(({ posting }) =>
+      prisma.postingCache.upsert({
+        where: { provider_posting_id: { provider, posting_id: posting.posting_id } },
+        create: { provider, ...posting },
+        update: { ...posting, fetched_at: new Date() },
+      }),
+    ));
+    await savePostings(run, provider, usable.map(result => result.posting), true);
+    descriptions += usable.length;
+  }
+  const warnings = [
+    listingWarning && 'A LinkedIn results page was unavailable.',
+    throttled && 'LinkedIn rate-limited requests for full descriptions.',
+    !throttled && detailStatuses.size > 0 && `LinkedIn description requests returned HTTP ${[...detailStatuses].sort().join(', ')}.`,
+    detailFailures > 0 && `Details were unavailable for ${detailFailures} postings.`,
+  ].filter((warning): warning is string => Boolean(warning));
+  return { found: listings.size, descriptions, available: true, warnings };
+}
+
+async function searchEmployerBoards(run: SearchRun, input: SearchInput, foundBefore: number): Promise<SearchAttempt> {
+  const { matches, unavailable, stale, available, oldestStaleAt } = await searchAshby(input);
+  await updateRun(run, { found: foundBefore + matches.length });
+  for (const cached of [false, true]) {
+    await savePostings(run, 'ashby', matches.filter(match => match.stale === cached).map(match => match.posting), !cached);
+  }
+  const warnings = [
+    unavailable > 0 && `${unavailable} employer boards were unavailable.`,
+    stale > 0 && oldestStaleAt &&
+      `Cached results from ${stale} employer boards were last refreshed as early as ${oldestStaleAt.toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
+  ].filter((warning): warning is string => Boolean(warning));
+  return { found: matches.length, descriptions: matches.length, available, warnings };
+}
+
 async function runSearch(run: SearchRun) {
   try {
     const start = Date.now();
     const input = searchSchema.parse(run);
-    const listingDeadline = AbortSignal.timeout(15_000);
-    const listings = new Map<string, Listing>();
-    let listingWarning = false;
-    for (const offset of [0, 10]) {
-      let page: Listing[];
-      try {
-        page = DEMO_MODE ? sampleListings(input, offset) : await fetchListingPage(input, offset, listingDeadline);
-      } catch (error) {
-        if (offset === 0) throw error;
-        listingWarning = true;
-        logger.warn({ runId: run.id, err: error }, 'Additional listing page unavailable');
-        break;
-      }
-      const additions = [];
-      for (const listing of page) {
-        if (listings.size >= 20) break;
-        if (listings.has(listing.posting_id)) continue;
-        listings.set(listing.posting_id, listing);
-        if (listing.card) additions.push(listing.card);
-      }
-      await updateRun(run, { found: listings.size });
-      await savePostings(run, additions);
-      if (page.length < 10 || listings.size >= 20) break;
+    const employerFirst = JOB_SOURCE === 'auto' || JOB_SOURCE === 'ashby';
+    const first = await (employerFirst ? searchEmployerBoards : searchLinkedIn)(run, input, 0);
+    const attempts = [first];
+    if (!first.descriptions && JOB_SOURCE !== 'ashby' && !DEMO_MODE) {
+      attempts.push(await (employerFirst ? searchLinkedIn : searchEmployerBoards)(run, input, first.found));
     }
-    const listingMs = Date.now() - start;
-    const recent = await prisma.postingCache.findMany({
-      where: {
-        provider, posting_id: { in: [...listings.keys()] },
-        fetched_at: { gte: new Date(Date.now() - 6 * 60 * 60 * 1000) },
-      },
-    });
-    const cache = new Map(recent.map(posting => [posting.posting_id, posting]));
-    const detailDeadline = AbortSignal.timeout(20_000);
-    const detailStatuses = new Set<number>();
-    let throttled = false;
-    let detailFailures = 0;
-    const entries = [...listings.values()];
-    for (let start = 0; start < entries.length; start += 4) {
-      const batch = entries.slice(start, start + 4);
-      const results = await mapWithConcurrency(batch, 4, async listing => {
-        const cached = cache.get(listing.posting_id);
-        if (cached) return { posting: cached, cached: true };
-        if (throttled || detailDeadline.aborted) return null;
-        try {
-          const posting = DEMO_MODE ? samplePosting(listing.posting_id) : await fetchPosting(listing, detailDeadline);
-          return { posting, cached: false };
-        } catch (error) {
-          if (error instanceof ProviderError && error.status !== undefined) {
-            detailStatuses.add(error.status);
-            if (error.status === 429) throttled = true;
-          }
-          logPostingFailure(listing.posting_id, error);
-          return null;
-        }
-      });
-      const usable = results.filter(result => result !== null);
-      detailFailures += results.length - usable.length;
-      await Promise.all(usable.filter(result => !result.cached).map(({ posting }) =>
-        prisma.postingCache.upsert({
-          where: { provider_posting_id: { provider, posting_id: posting.posting_id } },
-          create: { provider, ...posting },
-          update: { ...posting, fetched_at: new Date() },
-        }),
-      ));
-      await savePostings(run, usable.map(result => result.posting), true);
-    }
-    const detailsMs = Date.now() - start - listingMs;
+
+    const sourcesMs = Date.now() - start;
     const jobs = await prisma.searchResult.findMany({
       where: { run_id: run.id }, select: { job_id: true },
     });
-
-    if (listings.size > 0 && jobs.length === 0) {
+    const sourceWarnings = attempts.flatMap(attempt => attempt.warnings);
+    const found = attempts.reduce((count, attempt) => count + attempt.found, 0);
+    if (!jobs.length && (found > 0 || attempts.every(attempt => !attempt.available))) {
       await updateRun(run, {
         status: 'failed', lease_until: null, finished_at: new Date(),
-        message: 'The job source returned listings we could not read. Try again later.',
+        message: sourceWarnings.join(' ') || 'The job sources did not return usable postings.',
       });
       return;
     }
@@ -187,25 +235,23 @@ async function runSearch(run: SearchRun) {
       ? await scoreJobIds(run.user_id, jobs.map(job => job.job_id))
       : { scored: 0, failed: 0, requested: 0, hasResume: false };
     const warnings = [
-      listingWarning && 'An additional results page was unavailable.',
-      throttled && 'LinkedIn throttled requests for full descriptions.',
-      !throttled && detailStatuses.size > 0 && `LinkedIn description requests returned HTTP ${[...detailStatuses].sort().join(', ')}.`,
-      detailFailures > 0 && `Details were unavailable for ${detailFailures} postings.`,
+      ...sourceWarnings,
       ranking.failed > 0 && `Could not score ${ranking.failed} postings.`,
       jobs.length > 0 && !ranking.hasResume && 'Save a resume profile to get fit scores.',
+      !jobs.length && 'No postings matched these filters.',
     ].filter(Boolean).join(' ');
-    const status = listingWarning || detailFailures || ranking.failed ? 'partial' : 'completed';
+    const status = sourceWarnings.length || ranking.failed ? 'partial' : 'completed';
     await updateRun(run, {
       status, scored: ranking.scored, finished_at: new Date(), lease_until: null,
-      message: warnings || (jobs.length === 0 ? 'No postings matched these filters.' : null),
+      message: warnings || null,
     });
     const timings = await prisma.searchRun.findUnique({
       where: { id: run.id }, select: { first_result_at: true, created_at: true },
     });
     logger.info({
-      runId: run.id, status, listingMs, detailsMs, durationMs: Date.now() - start,
+      runId: run.id, status, sourcesMs, durationMs: Date.now() - start,
       firstResultMs: timings?.first_result_at && timings.first_result_at.getTime() - timings.created_at.getTime(),
-      found: listings.size, saved: jobs.length, scored: ranking.scored, cacheHits: recent.length,
+      found, saved: jobs.length, scored: ranking.scored,
       modelJobsRequested: ranking.requested,
     }, 'Search finished');
   } catch (error) {
@@ -215,9 +261,7 @@ async function runSearch(run: SearchRun) {
       where: claimFilter(run), select: { saved: true },
     });
     if (current) {
-      const message = error instanceof ProviderError && error.status === 429
-        ? 'LinkedIn throttled this search. Try again later.'
-        : 'The search could not finish. Try again in a moment.';
+      const message = 'The search could not finish. Try again in a moment.';
       await updateRun(run, {
         status: current.saved ? 'partial' : 'failed',
         message,

@@ -26,7 +26,7 @@ pnpm dev
 
 Open [the local app](http://localhost:5173), create an account, and open **Resume profile**. Load and save the sample profile, then search **Frontend Developer** in **India**. Open **Why this score?**, preview the tailored resume, download the PDF, and update the application stage in **My jobs**.
 
-For live mode, set `JOB_SOURCE=linkedin` and `LLM_API_KEY` on the backend. The frontend uses `http://localhost:8000` by default. Set `VITE_API_URL` before building the frontend when the API is hosted separately. Set `CORS_ORIGIN` on the backend to the frontend origin.
+For live mode, set `JOB_SOURCE=auto` and `LLM_API_KEY` on the backend. The frontend uses `http://localhost:8000` by default. Set `VITE_API_URL` before building the frontend when the API is hosted separately. Set `CORS_ORIGIN` on the backend to the frontend origin.
 
 ## How it works
 
@@ -35,18 +35,25 @@ flowchart LR
   UI[React dashboard] --> API[Express API]
   API --> DB[(PostgreSQL)]
   DB --> Worker[Search worker]
-  Worker --> Source[LinkedIn guest endpoint or sample jobs]
+  Worker --> Source[Ashby employer boards, LinkedIn, or sample jobs]
   Worker --> AI[Groq scoring in live mode]
   Worker --> DB
   API --> PDF[Chromium PDF export]
 ```
 
 1. The API validates the query and writes a search run to PostgreSQL. Workers claim runs with an expiring lease and recover interrupted work. Equivalent active submissions from the same user reuse the run.
-2. Listings appear as cards while details load. The worker keeps public posting details in a six-hour cache keyed by provider and posting ID. Each account has its own job record, score, notes, application stage, and draft. Each search links only to its own results.
+2. Listings appear as cards while details load. LinkedIn descriptions use a six-hour cache keyed by provider and posting ID. Ashby includes descriptions in each board response. Each account has its own job record, score, notes, application stage, and draft. Each search links only to its own results.
 3. The dashboard polls the active run and shows queued, fetching, scoring, completed, partial, and failed states. Search results and job history use separate views. Changing a resume invalidates its saved fit scores and tailored drafts.
 4. Live fit scores use the job description plus professional evidence from the resume. Contact fields are excluded from scoring. Tailoring suggests a summary and reorders existing skills while retaining the original experience, education, and projects for the PDF.
 
-The live source uses LinkedIn guest pages. Availability and HTML can change independently of Job Pilot. Each search reads up to two listing pages and 20 postings. Retry and timeout budgets apply to live requests. A result can appear with incomplete details when the source is slow. Sample mode exercises the same application workflow with fictional postings and disables AI-based PDF import.
+### Live sources
+
+- `JOB_SOURCE=auto` searches company career boards first through the [Ashby Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api). If those boards return no usable matches, Job Pilot checks LinkedIn. The default boards focus on employers with India-based technology roles.
+- `JOB_SOURCE=linkedin` checks LinkedIn first and falls back to the employer boards when no full descriptions are available. LinkedIn availability can change independently of Job Pilot.
+- `JOB_SOURCE=ashby` uses the configured employer boards only. Set `ASHBY_BOARDS` to a comma-separated set of `slug:Employer Name` pairs to change coverage. The board slug is the first segment of its public Ashby jobs URL. Job Pilot serves cached boards for up to 30 minutes when a refresh fails and shows the last refresh time on the search.
+- `JOB_SOURCE=sample` uses fictional postings and local skill-based scores. This mode disables AI-based PDF import.
+
+Job cards identify their source and link to the original posting. Employer board searches apply the selected title, location, workplace mode, and last-publication date filters. Coverage depends on the configured boards. The dashboard defaults to the past month for a new search.
 
 ## Deploy and upgrade
 
@@ -67,7 +74,7 @@ The upgrade keeps legacy internal job IDs and application history. It clears leg
 
 ## Checks and performance
 
-- Backend: run `pnpm build` and `pnpm test` from `backend`. Tests cover listing parsing, provider throttling, and posting closure.
-- Integration: set `TEST_DATABASE_URL` to a migrated disposable PostgreSQL database. Set `TEST_PDF=1` to exercise Chromium PDF export. The integration test covers concurrent searches, account isolation, application tracking, stale scores, and draft reuse.
+- Backend: run `pnpm build` and `pnpm test` from `backend`. Tests cover job filters, cached-board fallback, provider throttling, and posting closure.
+- Integration: set `TEST_DATABASE_URL` to a migrated disposable PostgreSQL database. Set `TEST_PDF=1` to exercise Chromium PDF export. The integration test covers concurrent searches, account isolation, application tracking, employer-board fallback through scoring, stale scores, and draft reuse.
 - Frontend: run `pnpm lint` and `pnpm build` from `frontend`.
-- The worker logs time to first saved result (including queue wait), listing time, detail time, total run time, cache hits, and the number of jobs sent for live scoring. For a deployment benchmark, repeat a fixed query on cold and warm caches, record median and p95 times, and include partial and failed runs when reporting success rates. Sample-mode timings describe local application overhead.
+- The worker logs time to first saved result (including queue wait), total source time, total run time, and the number of jobs sent for live scoring. For a deployment benchmark, repeat a fixed query on cold and warm caches, record median and p95 times, and include partial and failed runs when reporting success rates. Sample-mode timings describe local application overhead.

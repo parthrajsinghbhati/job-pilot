@@ -9,7 +9,7 @@ import type { ApplicationStatus, DateRange, Draft, Job, JobPage, Profile, Search
 const field = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900';
 const primary = 'rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
 const secondary = 'rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-800 disabled:opacity-50';
-const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'week' };
+const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'month' };
 const running = (run: SearchRun | null) => run && ['queued', 'fetching', 'scoring'].includes(run.status);
 const statusLabels = {
   queued: 'Search queued', fetching: 'Fetching postings', scoring: 'Estimating fit',
@@ -26,8 +26,15 @@ function JobCard({ job, onUpdate, onPreview }: {
   const [previewing, setPreviewing] = useState(false);
   const [message, setMessage] = useState('');
   const postingId = job.posting_id ?? job.job_id;
-  const link = (job.provider === 'linkedin' || !job.provider) && /^\d+$/.test(postingId)
-    ? `https://www.linkedin.com/jobs/view/${postingId}/` : null;
+  const ashbyPath = /^[a-z0-9][a-z0-9_.-]*\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  let link: string | null = null;
+  if ((job.provider === 'linkedin' || !job.provider) && /^\d+$/.test(postingId)) {
+    link = `https://www.linkedin.com/jobs/view/${postingId}/`;
+  } else if (job.provider === 'ashby' && ashbyPath.test(postingId)) {
+    link = `https://jobs.ashbyhq.com/${postingId}`;
+  }
+  const source = job.provider === 'ashby' ? 'Employer careers page'
+    : job.provider === 'sample' ? 'Sample posting' : 'LinkedIn';
 
   async function update(changes: { status?: ApplicationStatus; notes?: string }) {
     setBusy(true);
@@ -60,7 +67,7 @@ function JobCard({ job, onUpdate, onPreview }: {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-bold text-slate-900">{job.job_title || 'Untitled posting'}</h3>
-          <p className="text-sm text-slate-600">{[job.company, job.location, job.level].filter(Boolean).join(' · ')}</p>
+          <p className="text-sm text-slate-600">{[job.company, job.location, job.level, source].filter(Boolean).join(' · ')}</p>
           {job.is_active === false && <p className="mt-1 text-sm text-amber-800">Posting may be closed</p>}
         </div>
         <span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-800">

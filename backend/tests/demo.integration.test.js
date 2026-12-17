@@ -44,15 +44,10 @@ async function search(token, query = 'Frontend Developer') {
   return finishSearch(token, run.id);
 }
 
-test('demo search, account isolation, tracking, score refresh, and reviewed PDF', {
-  skip: !database && 'Set TEST_DATABASE_URL to a migrated disposable PostgreSQL database.',
-  timeout: 90_000,
-}, async t => {
-  const db = new PrismaClient({ datasourceUrl: database });
-  t.after(() => db.$disconnect());
-  const server = spawn(process.execPath, ['dist/server.js'], {
+async function startServer(t, env, nodeOptions = []) {
+  const server = spawn(process.execPath, [...nodeOptions, 'dist/server.js'], {
     env: {
-      ...process.env, DATABASE_URL: database, PORT: String(port), JOB_SOURCE: 'sample',
+      ...process.env, DATABASE_URL: database, PORT: String(port), ...env,
       NODE_ENV: 'production', JWT_SECRET: 'jobpilot-integration-secret-local-only',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -67,16 +62,29 @@ test('demo search, account isolation, tracking, score refresh, and reviewed PDF'
   });
   await ready().catch(error => { throw new Error(`${error.message}\n${serverErrors}`); });
 
-  async function account() {
-    return json('/auth/signup', {
-      method: 'POST', body: { email: `${randomUUID()}@example.test`, password: 'integration-test-password' },
-    }, 201);
-  }
-  async function saveProfile(token, skills) {
-    await json('/resume', { method: 'POST', token, body: {
-      resume_data: { name: 'Nina Shah', skills, summary: 'Builds accessible React applications.' },
-    } });
-  }
+}
+
+async function account() {
+  return json('/auth/signup', {
+    method: 'POST', body: { email: `${randomUUID()}@example.test`, password: 'integration-test-password' },
+  }, 201);
+}
+async function saveProfile(token, skills) {
+  await json('/resume', { method: 'POST', token, body: {
+    resume_data: { name: 'Nina Shah', skills, summary: 'Builds accessible React applications.' },
+  } });
+}
+
+
+const integrationOptions = {
+  skip: !database && 'Set TEST_DATABASE_URL to a migrated disposable PostgreSQL database.',
+  timeout: 90_000,
+};
+
+test('demo search, account isolation, tracking, score refresh, and reviewed PDF', integrationOptions, async t => {
+  const db = new PrismaClient({ datasourceUrl: database });
+  t.after(() => db.$disconnect());
+  await startServer(t, { JOB_SOURCE: 'sample' });
 
   const [first, second] = await Promise.all([account(), account()]);
   await Promise.all([saveProfile(first.token, ['React', 'TypeScript']), saveProfile(second.token, ['Playwright'])]);
@@ -141,4 +149,20 @@ test('demo search, account isolation, tracking, score refresh, and reviewed PDF'
       await parser.destroy();
     }
   }
+});
+
+test('a throttled LinkedIn search saves and scores an employer posting', integrationOptions, async t => {
+  await startServer(t, { JOB_SOURCE: 'linkedin', ASHBY_BOARDS: 'fixture:Example Employer', LLM_API_KEY: 'test-only' },
+    ['--require', './tests/fixtures/fallback-fetch.cjs']);
+  const { token } = await account();
+  await saveProfile(token, ['React']);
+  const result = await search(token, 'Full Stack Developer');
+  assert.equal(result.run.status, 'partial');
+  assert.match(result.run.message, /LinkedIn rate-limited/);
+  assert.equal(result.run.found, 1);
+  assert.equal(result.run.saved, 1);
+  assert.equal(result.run.scored, 1);
+  assert.equal(result.jobs[0].provider, 'ashby');
+  assert.equal(result.jobs[0].resume_score, 80);
+  assert.ok(result.jobs[0].posted_at);
 });
