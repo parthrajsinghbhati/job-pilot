@@ -35,8 +35,8 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
   };
 
   return (
-    <div className="w-full max-w-md mx-auto mt-10">
-      <div className="bg-white p-8 rounded-2xl shadow-sm border border-slate-100">
+    <div className="auth-form">
+      <div className="auth-panel">
         <h2 className="text-2xl font-bold text-slate-900 mb-2">
           {isLogin ? 'Welcome Back' : 'Join JobPilot'}
         </h2>
@@ -60,11 +60,12 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
               required
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              className="jp-field w-full"
             />
           </div>
           
@@ -75,18 +76,19 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
             <input
               id="password"
               type="password"
+              autoComplete={isLogin ? "current-password" : "new-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               required
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              className="jp-field w-full"
             />
           </div>
           
           <button 
             type="submit" 
             disabled={loading}
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-4"
+            className="jp-button jp-primary w-full"
           >
             {loading ? 'Processing...' : (isLogin ? 'Log In' : 'Sign Up')}
           </button>
@@ -97,7 +99,7 @@ const Auth: React.FC<AuthProps> = ({ onAuth }) => {
             {isLogin ? "Don't have an account?" : "Already have an account?"}{' '}
             <button 
               onClick={() => setIsLogin(!isLogin)} 
-              className="text-blue-600 hover:text-blue-700 font-medium ml-1"
+              className="text-emerald-800 hover:underline font-semibold ml-1"
             >
               {isLogin ? 'Sign Up' : 'Log In'}
             </button>

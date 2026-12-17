@@ -232,15 +232,19 @@ async function runSearch(run: SearchRun) {
       status: 'scoring', lease_until: new Date(Date.now() + leaseMs),
     });
     const ranking = jobs.length
-      ? await scoreJobIds(run.user_id, jobs.map(job => job.job_id))
-      : { scored: 0, failed: 0, requested: 0, hasResume: false };
+      ? await scoreJobIds(run.user_id, jobs.map(job => job.job_id), scored =>
+          updateRun(run, { scored, lease_until: new Date(Date.now() + leaseMs) }),
+        )
+      : { scored: 0, failed: 0, timedOut: 0, requested: 0, hasResume: false, profileChanged: false };
     const warnings = [
       ...sourceWarnings,
+      ranking.profileChanged && 'The resume changed during scoring. Run this search again for updated scores.',
       ranking.failed > 0 && `Could not score ${ranking.failed} postings.`,
+      ranking.timedOut > 0 && `Scoring timed out for ${ranking.timedOut} postings. Run the same search to retry the remaining scores.`,
       jobs.length > 0 && !ranking.hasResume && 'Save a resume profile to get fit scores.',
       !jobs.length && 'No postings matched these filters.',
     ].filter(Boolean).join(' ');
-    const status = sourceWarnings.length || ranking.failed ? 'partial' : 'completed';
+    const status = sourceWarnings.length || ranking.failed || ranking.timedOut || ranking.profileChanged ? 'partial' : 'completed';
     await updateRun(run, {
       status, scored: ranking.scored, finished_at: new Date(), lease_until: null,
       message: warnings || null,

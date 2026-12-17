@@ -16,6 +16,9 @@ export interface SearchRun extends SearchInput {
   saved: number;
   scored: number;
   message: string | null;
+  created_at: string;
+  first_result_at: string | null;
+  finished_at: string | null;
 }
 
 export type ApplicationStatus = 'new' | 'saved' | 'applied' | 'interviewing' | 'offer' | 'rejected';
@@ -76,3 +79,7 @@ export interface Profile {
 }
 
 export type Draft = Profile & { id: string };
+
+export const stageLabels: Record<ApplicationStatus, string> = {
+  new: 'New', saved: 'Saved', applied: 'Applied', interviewing: 'Interviewing', offer: 'Offer', rejected: 'Rejected',
+};

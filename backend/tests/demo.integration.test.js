@@ -107,6 +107,10 @@ test('demo search, account isolation, tracking, score refresh, and reviewed PDF'
 
   await json(`/jobs/${firstJob.job_id}`, { method: 'PATCH', token: first.token,
     body: { status: 'applied', notes: 'Sent a tailored resume.' } });
+  const tracked = await json(`/jobs/${first.user.id}?stage=tracked`, { token: first.token });
+  assert.equal(tracked.pagination.total, 1);
+  assert.equal(tracked.jobs[0].job_id, firstJob.job_id);
+  assert.equal((await json(`/jobs/${first.user.id}?stage=saved`, { token: first.token })).pagination.total, 0);
   const empty = await search(first.token, 'Unmatched title');
   assert.equal(empty.run.status, 'completed');
   assert.deepEqual(empty.jobs, []);
@@ -156,13 +160,25 @@ test('a throttled LinkedIn search saves and scores an employer posting', integra
     ['--require', './tests/fixtures/fallback-fetch.cjs']);
   const { token } = await account();
   await saveProfile(token, ['React']);
-  const result = await search(token, 'Full Stack Developer');
+  const { run } = await json('/scrape', {
+    method: 'POST', token, body: { query: 'Full Stack Developer', location: 'India' },
+  }, 202);
+  let observedProgress = false;
+  let result;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    result = await json(`/searches/${run.id}`, { token });
+    if (result.run.status === 'scoring' && result.run.scored === 4) {
+      assert.equal(result.jobs.filter(job => job.resume_score !== null).length, 4);
+      observedProgress = true;
+    }
+    if (['completed', 'partial', 'failed'].includes(result.run.status)) break;
+    await delay(125);
+  }
+  assert.ok(observedProgress, 'the first scores should arrive while the last job is still being scored');
   assert.equal(result.run.status, 'partial');
   assert.match(result.run.message, /LinkedIn rate-limited/);
-  assert.equal(result.run.found, 1);
-  assert.equal(result.run.saved, 1);
-  assert.equal(result.run.scored, 1);
-  assert.equal(result.jobs[0].provider, 'ashby');
-  assert.equal(result.jobs[0].resume_score, 80);
-  assert.ok(result.jobs[0].posted_at);
+  assert.equal(result.run.found, 5);
+  assert.equal(result.run.saved, 5);
+  assert.equal(result.run.scored, 5);
+  assert.ok(result.jobs.every(job => job.provider === 'ashby' && job.resume_score === 80 && job.posted_at));
 });

@@ -48,8 +48,17 @@ async function listJobs(req: Request, where: Prisma.JobWhereInput) {
   return { jobs, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
+const applicationStage = z.enum(['new', 'saved', 'applied', 'interviewing', 'offer', 'rejected']);
+const trackedStages = applicationStage.exclude(['new']).options;
+
 export const getJobs = async (req: AuthRequest, res: Response) => {
-  res.json(await listJobs(req, { user_id: req.user!.userId }));
+  const stage = z.union([applicationStage, z.literal('tracked')]).optional().safeParse(req.query.stage);
+  if (!stage.success) return res.status(400).json({ error: 'Choose a valid application stage.' });
+  const user_id = req.user!.userId;
+  const where: Prisma.JobWhereInput = stage.data === 'new'
+    ? { user_id, OR: [{ status: 'new' }, { status: null }] }
+    : { user_id, status: stage.data === 'tracked' ? { in: trackedStages } : stage.data };
+  res.json(await listJobs(req, where));
 };
 
 const runPublicFields = {
@@ -122,7 +131,7 @@ export const triggerScrape = async (req: AuthRequest, res: Response) => {
 };
 
 const trackingSchema = z.object({
-  status: z.enum(['new', 'saved', 'applied', 'interviewing', 'offer', 'rejected']).optional(),
+  status: applicationStage.optional(),
   notes: z.string().trim().max(2000).optional(),
 }).refine(value => value.status !== undefined || value.notes !== undefined);
 

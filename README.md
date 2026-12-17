@@ -24,7 +24,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open [the local app](http://localhost:5173), create an account, and open **Resume profile**. Load and save the sample profile, then search **Frontend Developer** in **India**. Open **Why this score?**, preview the tailored resume, download the PDF, and update the application stage in **My jobs**.
+Open [the local app](http://localhost:5173), create an account, and open **Resume**. Load and save the sample profile, then search **Frontend Developer** in **India**. Open **Match breakdown**, preview the tailored resume, download the PDF, and update the application stage in **Applications**.
 
 For live mode, set `JOB_SOURCE=auto` and `LLM_API_KEY` on the backend. The frontend uses `http://localhost:8000` by default. Set `VITE_API_URL` before building the frontend when the API is hosted separately. Set `CORS_ORIGIN` on the backend to the frontend origin.
 
@@ -43,7 +43,7 @@ flowchart LR
 
 1. The API validates the query and writes a search run to PostgreSQL. Workers claim runs with an expiring lease and recover interrupted work. Equivalent active submissions from the same user reuse the run.
 2. Listings appear as cards while details load. LinkedIn descriptions use a six-hour cache keyed by provider and posting ID. Ashby includes descriptions in each board response. Each account has its own job record, score, notes, application stage, and draft. Each search links only to its own results.
-3. The dashboard polls the active run and shows queued, fetching, scoring, completed, partial, and failed states. Search results and job history use separate views. Changing a resume invalidates its saved fit scores and tailored drafts.
+3. The dashboard shows listings and scores as they arrive, with counts and search timings. The Applications view filters saved and discovered jobs by stage. Changing a resume invalidates its saved fit scores and tailored drafts.
 4. Live fit scores use the job description plus professional evidence from the resume. Contact fields are excluded from scoring. Tailoring suggests a summary and reorders existing skills while retaining the original experience, education, and projects for the PDF.
 
 ### Live sources

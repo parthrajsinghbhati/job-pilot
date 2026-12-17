@@ -1,112 +1,62 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ExternalLink, Search } from 'lucide-react';
+import { ArrowRight, BriefcaseBusiness, ChevronLeft, ChevronRight, FileText, MapPin, Search, X } from 'lucide-react';
 import api, { ApiError, errorMessage } from './api';
+import JobCard from './JobCard';
 import ProfileEditor from './ProfileEditor';
-import { applicationStatuses } from './types';
+import WorkspaceNav from './WorkspaceNav';
+import type { WorkspaceView } from './WorkspaceNav';
+import { applicationStatuses, stageLabels } from './types';
 import type { ApplicationStatus, DateRange, Draft, Job, JobPage, Profile, SearchInput, SearchRun, WorkMode } from './types';
 
-const field = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900';
-const primary = 'rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
-const secondary = 'rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-800 disabled:opacity-50';
 const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'month' };
-const running = (run: SearchRun | null) => run && ['queued', 'fetching', 'scoring'].includes(run.status);
+const running = (run: SearchRun | null) => Boolean(run && ['queued', 'fetching', 'scoring'].includes(run.status));
 const statusLabels = {
-  queued: 'Search queued', fetching: 'Fetching postings', scoring: 'Estimating fit',
-  completed: 'Search complete', partial: 'Search completed with missing results', failed: 'Search failed',
+  queued: 'In the queue', fetching: 'Finding postings', scoring: 'Ranking matches',
+  completed: 'Search complete', partial: 'Partial results', failed: 'Search failed',
 };
 
-function JobCard({ job, onUpdate, onPreview }: {
-  job: Job;
-  onUpdate: (job: Job) => void;
-  onPreview: (job: Job) => Promise<void>;
-}) {
-  const [notes, setNotes] = useState(job.notes ?? '');
-  const [busy, setBusy] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  const [message, setMessage] = useState('');
-  const postingId = job.posting_id ?? job.job_id;
-  const ashbyPath = /^[a-z0-9][a-z0-9_.-]*\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  let link: string | null = null;
-  if ((job.provider === 'linkedin' || !job.provider) && /^\d+$/.test(postingId)) {
-    link = `https://www.linkedin.com/jobs/view/${postingId}/`;
-  } else if (job.provider === 'ashby' && ashbyPath.test(postingId)) {
-    link = `https://jobs.ashbyhq.com/${postingId}`;
-  }
-  const source = job.provider === 'ashby' ? 'Employer careers page'
-    : job.provider === 'sample' ? 'Sample posting' : 'LinkedIn';
+function elapsed(run: SearchRun, end: string | null) {
+  if (!end) return null;
+  const seconds = (Date.parse(end) - Date.parse(run.created_at)) / 1000;
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  return seconds < 0.05 ? '<0.1 s' : `${seconds.toFixed(1)} s`;
+}
 
-  async function update(changes: { status?: ApplicationStatus; notes?: string }) {
-    setBusy(true);
-    setMessage('');
-    try {
-      const { data } = await api.patch<{ job: Job }>(`/jobs/${encodeURIComponent(job.job_id)}`, changes);
-      onUpdate(data.job);
-      setMessage(changes.notes === undefined ? 'Stage updated.' : 'Note saved.');
-    } catch (error) {
-      setMessage(errorMessage(error, 'Could not update this job.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function preview() {
-    setPreviewing(true);
-    setMessage('');
-    try {
-      await onPreview(job);
-    } catch (error) {
-      setMessage(errorMessage(error, 'Could not generate a resume preview.'));
-    } finally {
-      setPreviewing(false);
-    }
-  }
-
+function SearchProgress({ run, onRetry, submitting }: { run: SearchRun; onRetry: () => void; submitting: boolean }) {
+  const active = running(run);
+  const complete = elapsed(run, run.finished_at);
+  const first = elapsed(run, run.first_result_at);
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 text-left">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section className="search-progress" aria-label="Search progress">
+      <div className="progress-heading">
         <div>
-          <h3 className="text-lg font-bold text-slate-900">{job.job_title || 'Untitled posting'}</h3>
-          <p className="text-sm text-slate-600">{[job.company, job.location, job.level, source].filter(Boolean).join(' · ')}</p>
-          {job.is_active === false && <p className="mt-1 text-sm text-amber-800">Posting may be closed</p>}
+          <h2>{run.query}</h2>
+          <p><MapPin size={15} aria-hidden="true" /> {run.location}</p>
         </div>
-        <span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-800">
-          {job.resume_score === null ? 'No fit score' : `Estimated fit ${job.resume_score}/100`}
-        </span>
+        <div className="progress-state" data-status={run.status} role="status">
+          <span className={active ? 'progress-dot pulsing' : 'progress-dot'} aria-hidden="true" />
+          {statusLabels[run.status]}
+        </div>
       </div>
-
-      {job.score_reasoning && job.resume_score !== null && (
-        <details className="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-slate-700">
-          <summary className="cursor-pointer font-semibold text-blue-800">Why this score?</summary>
-          <p className="mt-2">{job.score_reasoning.reasoning}</p>
-          {!!job.score_reasoning.matched_skills?.length && <p className="mt-2"><strong>Matches</strong> {job.score_reasoning.matched_skills.join(', ')}</p>}
-          {!!job.score_reasoning.missing_skills?.length && <p className="mt-2"><strong>Gaps</strong> {job.score_reasoning.missing_skills.join(', ')}</p>}
-        </details>
+      <dl className="progress-metrics" aria-live="polite">
+        <div><dt>Found</dt><dd>{run.found}</dd></div>
+        <div><dt>Loaded</dt><dd>{run.saved}</dd></div>
+        <div><dt>Scored</dt><dd>{run.scored}</dd></div>
+      </dl>
+      {(run.message || complete || first) && (
+        <div className="progress-foot">
+          {run.message && <p>{run.message}</p>}
+          <div className="timing-row">
+            {first && <span>First result saved in {first}</span>}
+            {complete && <span>Finished in {complete}</span>}
+            {(run.status === 'partial' || run.status === 'failed') && (
+              <button type="button" className="text-action" disabled={submitting} onClick={onRetry}>Run again <ArrowRight size={15} aria-hidden="true" /></button>
+            )}
+          </div>
+        </div>
       )}
-      <div className="mt-4 flex flex-wrap items-end gap-3">
-        {link && <a className={secondary + ' inline-flex items-center gap-2'} href={link} target="_blank" rel="noreferrer">
-          View posting <ExternalLink size={14} />
-        </a>}
-        <button type="button" className={secondary} disabled={!job.description || previewing} onClick={preview}>
-          {previewing ? 'Preparing preview…' : 'Preview tailored resume'}
-        </button>
-        <label className="text-sm font-medium text-slate-700">Application stage
-          <select className={field} value={applicationStatuses.includes(job.status as ApplicationStatus)
-            ? job.status ?? 'new' : 'new'} disabled={busy}
-            onChange={event => void update({ status: event.target.value as ApplicationStatus })}>
-            {applicationStatuses.map(status => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
-          </select>
-        </label>
-      </div>
-      <details className="mt-3 text-sm text-slate-700">
-        <summary className="cursor-pointer font-medium">Application notes</summary>
-        <textarea aria-label="Application notes" className={field + ' mt-2'} rows={2} maxLength={2000}
-          value={notes} onChange={event => setNotes(event.target.value)} />
-        <button type="button" className={secondary} disabled={busy || notes === (job.notes ?? '')}
-          onClick={() => void update({ notes })}>Save note</button>
-      </details>
-      {message && <p role="status" className="mt-2 text-sm text-slate-700">{message}</p>}
-    </article>
+    </section>
   );
 }
 
@@ -116,7 +66,8 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
   const [demoMode, setDemoMode] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [run, setRun] = useState<SearchRun | null>(null);
-  const [view, setView] = useState<'search' | 'history'>('search');
+  const [view, setView] = useState<WorkspaceView>('search');
+  const [stage, setStage] = useState<ApplicationStatus | 'tracked' | 'all'>('tracked');
   const [results, setResults] = useState<JobPage | null>(null);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -127,12 +78,11 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
   const [downloading, setDownloading] = useState(false);
   const [draftError, setDraftError] = useState('');
   const runId = run?.id;
-  const previewSection = useRef<HTMLElement>(null);
+  const previewDialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    if (!draft) return;
-    previewSection.current?.focus({ preventScroll: true });
-    previewSection.current?.scrollIntoView({ block: 'nearest' });
+    const dialog = previewDialog.current;
+    if (draft && dialog && !dialog.open) dialog.showModal();
   }, [draft]);
 
   useEffect(() => {
@@ -169,17 +119,23 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
   }, [userId, onSessionExpired]);
 
   useEffect(() => {
-    if (view === 'search' && !runId) return;
+    if (view === 'resume' || (view === 'search' && !runId)) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     const refresh = async () => {
       const path = view === 'search' ? `/searches/${runId}` : `/jobs/${userId}`;
       try {
-        const { data } = await api.get<JobPage & { run?: SearchRun }>(`${path}?page=${page}&limit=10`, abort.signal);
+        const query = new URLSearchParams({ page: String(page), limit: '10' });
+        if (view === 'history' && stage !== 'all') query.set('stage', stage);
+        const { data } = await api.get<JobPage & { run?: SearchRun }>(`${path}?${query}`, abort.signal);
         if (abort.signal.aborted) return;
         failures = 0;
         setNotice('');
+        if (page > Math.max(1, data.pagination.totalPages)) {
+          setPage(Math.max(1, data.pagination.totalPages));
+          return;
+        }
         setResults(data);
         if (data.run) {
           setRun(data.run);
@@ -203,16 +159,16 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
       abort.abort();
       clearTimeout(timer);
     };
-  }, [view, runId, page, revision, userId, onSessionExpired]);
+  }, [view, runId, page, revision, stage, userId, onSessionExpired]);
 
-  async function search(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function startSearch(input: SearchInput) {
     setSubmitting(true);
     setError('');
     try {
-      const { data } = await api.post<{ run: SearchRun }>('/scrape', filters);
+      const { data } = await api.post<{ run: SearchRun }>('/scrape', input);
       if (data.run.id !== runId || view !== 'search') setResults(null);
       setRun(data.run);
+      setFilters(input);
       setView('search');
       setPage(1);
       setRevision(current => current + 1);
@@ -259,98 +215,160 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
     }
   }
 
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void startSearch(filters);
+  }
+
+  function updateJob(updated: Job) {
+    setResults(current => current ? {
+      ...current, jobs: current.jobs.map(job => job.job_id === updated.job_id ? updated : job),
+    } : current);
+    if (view === 'history' && stage !== 'all') setRevision(current => current + 1);
+  }
+
   return (
-    <div className="w-full space-y-5 text-left">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
-        <h1 className="mb-4 text-2xl font-bold text-slate-900">Find jobs</h1>
-        {demoMode && <p className="mb-4 text-sm text-slate-600">Demo mode uses fictional jobs and skill-based scores. Try “Frontend Developer” in India.</p>}
-        <form className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-5" onSubmit={search}>
-          <label className="text-sm font-medium">Job title
-            <input className={field} required maxLength={120} value={filters.query}
-              onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Frontend developer" />
-          </label>
-          <label className="text-sm font-medium">Location
-            <input className={field} required maxLength={120} value={filters.location}
-              onChange={event => setFilters({ ...filters, location: event.target.value })} />
-          </label>
-          <label className="text-sm font-medium">Work mode
-            <select className={field} value={filters.work_mode}
-              onChange={event => setFilters({ ...filters, work_mode: event.target.value as WorkMode })}>
-              <option value="any">Any</option><option value="remote">Remote</option>
-              <option value="hybrid">Hybrid</option><option value="onsite">On-site</option>
-            </select>
-          </label>
-          <label className="text-sm font-medium">Date posted
-            <select className={field} value={filters.posted}
-              onChange={event => setFilters({ ...filters, posted: event.target.value as DateRange })}>
-              <option value="week">Past week</option><option value="day">Past 24 hours</option><option value="month">Past month</option>
-            </select>
-          </label>
-          <button className={primary + ' inline-flex items-center justify-center gap-2'} disabled={submitting || !filters.query.trim() || !filters.location.trim()}>
-            <Search size={16} /> {submitting ? 'Starting…' : 'Search'}
-          </button>
-        </form>
-        {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
-      </section>
+    <div className="workspace">
+      <WorkspaceNav view={view} onChange={changeView} onSignOut={onSessionExpired} />
+      <main className="workspace-main">
+        {view === 'search' && (
+          <>
+            <section className="discover-hero">
+              <div className="hero-copy">
+                <h1>Find your next role.</h1>
+                <p>Search live postings and see how your experience lines up.</p>
+              </div>
+              <form className="search-form" onSubmit={submit}>
+                <label>Job title
+                  <input className="jp-field" required maxLength={120} value={filters.query}
+                    onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Software Engineer" />
+                </label>
+                <label>Location
+                  <input className="jp-field" required maxLength={120} value={filters.location}
+                    onChange={event => setFilters({ ...filters, location: event.target.value })} />
+                </label>
+                <label>Work mode
+                  <select className="jp-field" value={filters.work_mode}
+                    onChange={event => setFilters({ ...filters, work_mode: event.target.value as WorkMode })}>
+                    <option value="any">Any mode</option><option value="remote">Remote</option>
+                    <option value="hybrid">Hybrid</option><option value="onsite">On-site</option>
+                  </select>
+                </label>
+                <label>Date posted
+                  <select className="jp-field" value={filters.posted}
+                    onChange={event => setFilters({ ...filters, posted: event.target.value as DateRange })}>
+                    <option value="week">Past week</option><option value="day">Past 24 hours</option><option value="month">Past month</option>
+                  </select>
+                </label>
+                <button className="jp-button jp-primary search-submit" disabled={submitting || !filters.query.trim() || !filters.location.trim()}>
+                  <Search size={18} aria-hidden="true" /> {submitting ? 'Starting…' : 'Search jobs'}
+                </button>
+              </form>
+              {demoMode && <p className="hero-note">Sample mode uses fictional listings. Try “Frontend Developer” in India.</p>}
+              {error && <p role="alert" className="hero-note">{error}</p>}
+            </section>
+            {profile === null && (
+              <div className="resume-banner">
+                <span className="section-icon"><FileText size={20} aria-hidden="true" /></span>
+                <div><strong>Get personalized match scores</strong><p>Add your resume profile to see where you match and what to review.</p></div>
+                <button className="jp-button jp-secondary" onClick={() => changeView('resume')}>Set up resume <ArrowRight size={16} aria-hidden="true" /></button>
+              </div>
+            )}
+            {run && <SearchProgress run={run} submitting={submitting} onRetry={() => void startSearch({
+              query: run.query, location: run.location, work_mode: run.work_mode, posted: run.posted,
+            })} />}
+          </>
+        )}
 
-      <div className="flex gap-2">
-        <button type="button" className={view === 'search' ? primary : secondary}
-          aria-pressed={view === 'search'} onClick={() => changeView('search')}>Current search</button>
-        <button type="button" className={view === 'history' ? primary : secondary}
-          aria-pressed={view === 'history'} onClick={() => changeView('history')}>My jobs</button>
-      </div>
-
-      {view === 'search' && run && (
-        <section className="rounded-xl border border-slate-200 bg-white p-4" aria-live="polite">
-          <h2 className="font-bold text-slate-900">{statusLabels[run.status]}</h2>
-          <p className="text-sm text-slate-700">{run.query} · {run.location} · {run.found} found · {run.saved} saved · {run.scored} scored</p>
-          {run.message && <p className="mt-1 text-sm text-slate-700">{run.message}</p>}
-        </section>
-      )}
-      {notice && (
-        <div className="flex items-center gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">
-          {notice}
-          <button className={secondary} onClick={() => setRevision(current => current + 1)}>Refresh</button>
-        </div>
-      )}
-
-      {draft && (
-        <section ref={previewSection} tabIndex={-1} className="rounded-xl border border-blue-200 bg-blue-50 p-5" aria-label="Tailored resume preview">
-          <div className="flex flex-wrap justify-between gap-2">
-            <h2 className="font-bold text-slate-900">Resume preview for {draft.job.job_title}</h2>
-            <button type="button" className={secondary} onClick={() => setDraft(null)}>Close</button>
+        {view === 'history' && (
+          <div className="section-heading">
+            <div><h1>Applications</h1><p>Review saved roles, track their stage, and keep your notes together.</p></div>
+            <label className="stage-filter">Show
+              <select className="jp-field" value={stage} onChange={event => {
+                setStage(event.target.value as typeof stage);
+                setPage(1);
+                setResults(null);
+              }}>
+                <option value="tracked">Tracked jobs</option><option value="all">All discovered jobs</option>
+                {applicationStatuses.map(item => <option key={item} value={item}>{stageLabels[item]}</option>)}
+              </select>
+            </label>
           </div>
-          <p className="mt-3 text-sm text-slate-600">Review the generated summary and skill order before downloading.</p>
-          <h3 className="mt-3 font-semibold text-slate-900">{draft.resume.name}</h3>
-          <p className="text-sm text-slate-700">{draft.resume.summary}</p>
-          <p className="mt-2 text-sm text-slate-700"><strong>Skills</strong> {draft.resume.skills.join(', ') || 'None listed'}</p>
-          <button type="button" className={primary + ' mt-4'} disabled={downloading} onClick={download}>
-            {downloading ? 'Preparing PDF…' : 'Download reviewed PDF'}
-          </button>
-          {draftError && <p role="alert" className="mt-2 text-sm text-red-700">{draftError}</p>}
-        </section>
-      )}
+        )}
 
-      {view === 'search' && run && !results?.jobs.length && running(run) && (
-        <p className="text-sm text-slate-600">Postings will appear here as they arrive.</p>
-      )}
-      {view === 'history' && results?.pagination.total === 0 && <p className="text-sm text-slate-600">Jobs you find will appear here.</p>}
-      <div className="grid gap-3 lg:grid-cols-2">
-        {results?.jobs.map(job => (
-          <JobCard key={job.job_id} job={job} onPreview={preview} onUpdate={updated => setResults(current =>
-            current ? { ...current, jobs: current.jobs.map(item => item.job_id === updated.job_id ? updated : item) } : current
-          )} />
-        ))}
-      </div>
-      {results && results.pagination.totalPages > 1 && (
-        <nav aria-label="Results pages" className="flex items-center justify-center gap-3 text-sm text-slate-700">
-          <button className={secondary} disabled={page <= 1} onClick={() => setPage(current => current - 1)}>Previous</button>
-          <span>Page {page} of {results.pagination.totalPages}</span>
-          <button className={secondary} disabled={page >= results.pagination.totalPages} onClick={() => setPage(current => current + 1)}>Next</button>
-        </nav>
-      )}
-      {profile !== undefined && <ProfileEditor initialProfile={profile} demoMode={demoMode} />}
-      {profileError && <p role="alert" className="text-sm text-red-700">{profileError}</p>}
+        {view !== 'resume' && notice && (
+          <div className="notice" role="status">
+            {notice}
+            <button className="jp-button jp-secondary" onClick={() => setRevision(current => current + 1)}>Refresh</button>
+          </div>
+        )}
+
+        {view !== 'resume' && (
+          <section className="results-section" aria-label={view === 'history' ? 'Tracked and discovered jobs' : 'Search results'}>
+            {!!results?.jobs.length && (
+              <>
+                <div className="results-heading"><h2>{view === 'history' ? 'Job list' : 'Matching roles'}</h2><span>{results.pagination.total} {results.pagination.total === 1 ? 'result' : 'results'}</span></div>
+                <div className="results-grid">
+                  {results.jobs.map(job => <JobCard key={job.job_id} job={job} scoring={view === 'search' && running(run)}
+                    hasProfile={Boolean(profile)} onPreview={preview} onUpdate={updateJob} />)}
+                </div>
+              </>
+            )}
+            {!results?.jobs.length && (
+              <div className="empty-results">
+                <span className="section-icon"><BriefcaseBusiness size={23} aria-hidden="true" /></span>
+                <h2>{view === 'history' ? results ? 'No jobs in this view' : 'Loading jobs…'
+                  : running(run) ? 'Looking for roles…' : run ? 'No postings to show' : 'Start with a job search'}</h2>
+                <p>{view === 'history' ? 'Save a posting or change the application filter.'
+                  : running(run) ? 'Results appear here as soon as they’re available.'
+                  : 'Try a role title, adjust your filters, or search a nearby location.'}</p>
+              </div>
+            )}
+            {results && results.pagination.totalPages > 1 && (
+              <nav aria-label="Results pages" className="pagination">
+                <button className="jp-button jp-secondary" disabled={page <= 1} onClick={() => setPage(current => current - 1)}>
+                  <ChevronLeft size={16} aria-hidden="true" /> Previous
+                </button>
+                <span>Page {page} of {results.pagination.totalPages}</span>
+                <button className="jp-button jp-secondary" disabled={page >= results.pagination.totalPages} onClick={() => setPage(current => current + 1)}>
+                  Next <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </nav>
+            )}
+          </section>
+        )}
+
+        <section hidden={view !== 'resume'} aria-label="Resume workspace">
+          <div className="section-heading"><div><h1>Resume profile</h1><p>Update the experience and skills used for match scores and tailored drafts.</p></div></div>
+          {profile !== undefined && <ProfileEditor initialProfile={profile} demoMode={demoMode} onSaved={setProfile} />}
+          {profile === undefined && !profileError && <p role="status">Loading your profile…</p>}
+          {profileError && <p role="alert">{profileError}</p>}
+        </section>
+      </main>
+
+      <dialog className="draft-dialog" ref={previewDialog} aria-labelledby="draft-title" onClose={() => setDraft(null)}>
+        {draft && (
+          <>
+            <div className="draft-heading">
+              <div><h2 id="draft-title">Tailored resume</h2><p>{draft.job.job_title} · {draft.job.company}</p></div>
+              <button type="button" className="icon-button" aria-label="Close preview" onClick={() => previewDialog.current?.close()}><X size={21} aria-hidden="true" /></button>
+            </div>
+            <div className="draft-body">
+              <p className="draft-hint">Review the suggested summary and skill order before downloading.</p>
+              <h3>{draft.resume.name}</h3>
+              <p>{draft.resume.summary}</p>
+              <h4>Skills</h4>
+              <p>{draft.resume.skills.join(', ') || 'None listed'}</p>
+              {draftError && <p role="alert">{draftError}</p>}
+            </div>
+            <div className="draft-footer">
+              <button type="button" className="jp-button jp-primary" disabled={downloading} onClick={download}>
+                <FileText size={17} aria-hidden="true" /> {downloading ? 'Preparing PDF…' : 'Download PDF'}
+              </button>
+            </div>
+          </>
+        )}
+      </dialog>
     </div>
   );
 }

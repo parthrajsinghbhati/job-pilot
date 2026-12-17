@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react';
 import api, { errorMessage } from './api';
 import type { Profile } from './types';
 
-const field = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900';
+const field = 'jp-field w-full';
 const emptyProfile: Profile = {
   name: '', email: '', phone: '', location: '', summary: '',
   skills: [], experience: [], education: [], projects: [],
@@ -62,7 +62,7 @@ function ResumeEntries<T extends Record<keyof T, string>>({
             className="justify-self-start text-sm text-red-700">Remove entry</button>
         </div>
       ))}
-      <button type="button" className="text-sm font-semibold text-blue-700" onClick={() =>
+      <button type="button" className="text-sm font-semibold text-emerald-800" onClick={() =>
         onChange([...entries, Object.fromEntries(fields.map(({ key }) => [key, ''])) as T])}>
         Add entry
       </button>
@@ -70,7 +70,7 @@ function ResumeEntries<T extends Record<keyof T, string>>({
   );
 }
 
-export default function ProfileEditor({ initialProfile, demoMode }: { initialProfile: Profile | null; demoMode: boolean }) {
+export default function ProfileEditor({ initialProfile, demoMode, onSaved }: { initialProfile: Profile | null; demoMode: boolean; onSaved: (profile: Profile) => void }) {
   const [profile, setProfile] = useState(() => initialProfile ? clean(initialProfile) : emptyProfile);
   const [skillText, setSkillText] = useState(() => initialProfile?.skills.join(', ') ?? '');
   const [busy, setBusy] = useState(false);
@@ -113,7 +113,9 @@ export default function ProfileEditor({ initialProfile, demoMode }: { initialPro
     setMessage('');
     try {
       const skills = skillText.split(',').map(skill => skill.trim()).filter(Boolean);
-      await api.post('/resume', { resume_data: { ...profile, skills } });
+      const updated = { ...profile, skills };
+      await api.post('/resume', { resume_data: updated });
+      onSaved(updated);
       setMessage('Profile saved. Run a search to refresh match scores.');
     } catch (error) {
       setMessage(errorMessage(error, 'The profile could not be saved.'));
@@ -123,11 +125,10 @@ export default function ProfileEditor({ initialProfile, demoMode }: { initialPro
   }
 
   return (
-    <details className="rounded-2xl border border-slate-200 bg-white p-5 text-left">
-      <summary className="cursor-pointer text-lg font-semibold text-slate-900">Resume profile</summary>
-      <form className="mt-5 space-y-5" onSubmit={save}>
+    <section className="profile-panel">
+      <form className="space-y-5" onSubmit={save}>
         {demoMode ? (
-          <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold"
+          <button type="button" className="jp-button jp-secondary"
             disabled={busy} onClick={() => {
               setProfile(sampleProfile);
               setSkillText(sampleProfile.skills.join(', '));
@@ -167,12 +168,12 @@ export default function ProfileEditor({ initialProfile, demoMode }: { initialPro
               { key: 'description', label: 'Description', multiline: true }]} />
           <ResumeEntries label="Education" entries={profile.education} onChange={entries => set('education', entries)}
             fields={[{ key: 'degree', label: 'Degree' }, { key: 'institution', label: 'Institution' }, { key: 'year', label: 'Year' }]} />
-          <button className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">
+          <button className="jp-button jp-primary">
             Save profile
           </button>
         </fieldset>
         {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
       </form>
-    </details>
+    </section>
   );
 }
