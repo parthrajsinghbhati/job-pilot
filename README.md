@@ -2,6 +2,18 @@
 
 Job Pilot helps you discover job postings, compare their requirements with your resume, and track your applications. It explains estimated fit scores and lets you review a tailored summary and reordered skills before downloading a PDF.
 
+**[Open the live app](https://job-pilot-six.vercel.app/)** · [API health](https://job-pilot-uk4z.onrender.com/health)
+
+Choose **Try a sample demo** on the sign-in page to explore the workflow with sample jobs and a fictional resume.
+
+## Features
+
+- Multi-source job discovery with location, workplace and publication date filters.
+- Hybrid title suggestions using predefined mappings and Groq for unfamiliar roles, with automatic related-title searches when no usable postings are found.
+- Progressive search results, cached job descriptions and AI fit scores with matched and missing skills.
+- Application tracking, editable resume profiles, reviewed tailoring and downloadable PDFs.
+- A sign-in-free portfolio demo, automated tests and GitHub Actions CI.
+
 ## Try it locally
 
 Use the Node version in `.node-version`, pnpm, PostgreSQL 16, and Chromium for PDF export. Sample mode uses fictional postings and deterministic skill matching, with no external AI key.
@@ -35,8 +47,10 @@ flowchart LR
   UI[React dashboard] --> API[Express API]
   API --> DB[(PostgreSQL)]
   DB --> Worker[Search worker]
-  Worker --> Source[Ashby employer boards, LinkedIn, or sample jobs]
-  Worker --> AI[Groq scoring in live mode]
+  Worker --> Source[Ashby, Youth4work, LinkedIn, optional Apify]
+  Worker --> Titles[Mapped or AI-generated titles]
+  Titles --> AI[Groq in live mode]
+  Worker --> AI
   Worker --> DB
   API --> PDF[Chromium PDF export]
 ```
