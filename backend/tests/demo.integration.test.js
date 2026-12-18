@@ -182,3 +182,23 @@ test('a throttled LinkedIn search saves and scores an employer posting', integra
   assert.equal(result.run.scored, 5);
   assert.ok(result.jobs.every(job => job.provider === 'ashby' && job.resume_score === 80 && job.posted_at));
 });
+
+test('India internship search finds and scores a matching older open posting on the Any date filter', integrationOptions, async t => {
+  await startServer(t, { JOB_SOURCE: 'auto', ASHBY_BOARDS: 'fixture:Example Employer', LLM_API_KEY: 'test-only' },
+    ['--require', './tests/fixtures/fallback-fetch.cjs']);
+  const { token } = await account();
+  await saveProfile(token, ['React']);
+  const input = { query: 'Software Engineer Intern', location: 'India', work_mode: 'any', posted: 'all' };
+  const { run } = await json('/scrape', { method: 'POST', token, body: input }, 202);
+  const result = await finishSearch(token, run.id);
+  assert.match(result.run.message, /LinkedIn rate-limited/);
+  assert.equal(result.run.found, 1);
+  assert.equal(result.run.saved, 1);
+  assert.equal(result.run.scored, 1);
+  assert.equal(result.jobs[0].provider, 'youth4work');
+  assert.match(result.jobs[0].posting_id, /^example-data\/jobs\/248779-/);
+  assert.equal(result.jobs[0].resume_score, 80);
+  const recent = await json('/scrape', { method: 'POST', token, body: { ...input, posted: 'month' } }, 202);
+  const noOldJobs = await finishSearch(token, recent.run.id);
+  assert.equal(noOldJobs.run.saved, 0);
+});

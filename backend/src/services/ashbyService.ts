@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { mapWithConcurrency } from '../utils/concurrency';
+import { matchesDate, matchesTitle, searchTerms } from './searchMatching';
 import type { Posting, SearchInput } from './scraperService';
 
 const defaultBoards = 'sarvam:Sarvam,commure:Commure,sophos:Sophos,Abnormal.ai:Abnormal AI,bidgely-inc:Bidgely,firstwork:Firstwork,diagrid:Diagrid,allwyn-corp:Allwyn Corp';
@@ -31,28 +32,20 @@ const entrySchema = z.object({
   secondaryLocations: z.array(z.object({ location: z.string().nullish(), address: address.nullish() })).nullish(),
   address: z.object({ postalAddress: address.nullish() }).nullish(),
   workplaceType: z.string().nullish(),
+  employmentType: z.string().nullish(),
   isListed: z.literal(true),
   publishedAt: z.iso.datetime({ offset: true }),
   descriptionPlain: z.string().trim().min(1),
   jobUrl: z.url(),
 });
 
-const hoursByRange = { day: 24, week: 168, month: 720 };
 const workModes = { onsite: 'OnSite', remote: 'Remote', hybrid: 'Hybrid' };
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-function terms(value: string): string[] {
-  return value.toLowerCase()
-    .replace(/\bfull[\s-]*stack\b/g, 'fullstack')
-    .replace(/\bsoftware development engineer\b/g, 'software engineer')
-    .replace(/\b(?:sde|developers?|engineers?)\b/g, 'engineer')
-    .replace(/\bbangalore\b/g, 'bengaluru')
-    .match(/[\p{L}\p{N}+#]+/gu) ?? [];
-}
 
 type BoardPosting = Posting & {
   posted_at: Date;
   workMode: string | null;
+  employmentType: string | null;
   locations: { label: string | null; terms: string[] }[];
 };
 
@@ -61,7 +54,7 @@ function boardLocation(label: string | null | undefined, value: z.infer<typeof a
   const addressParts = [value?.addressLocality, value?.addressRegion, country].filter(Boolean);
   return {
     label: label?.trim() || addressParts.join(', ') || null,
-    terms: terms([label, ...addressParts].filter(Boolean).join(' ')),
+    terms: searchTerms([label, ...addressParts].filter(Boolean).join(' ')),
   };
 }
 
@@ -82,7 +75,7 @@ function readBoard(board: Board, payload: unknown): BoardPosting[] {
       posting_id: `${slug}/${id}`, company: board.name, job_title: job.title,
       location: locations[0].label,
       level: null, description: job.descriptionPlain.slice(0, 12_000),
-      posted_at: new Date(job.publishedAt), locations, workMode: job.workplaceType ?? null,
+      posted_at: new Date(job.publishedAt), locations, workMode: job.workplaceType ?? null, employmentType: job.employmentType ?? null,
     }];
   });
 }
@@ -123,15 +116,12 @@ async function loadBoard(board: Board, now: number) {
 }
 
 export async function searchAshby(input: SearchInput, boards = parseAshbyBoards(process.env.ASHBY_BOARDS), now = Date.now()) {
-  const cutoff = now - hoursByRange[input.posted] * 3_600_000;
-  const query = terms(input.query);
-  const location = terms(input.location);
+  const location = searchTerms(input.location);
   const results = await mapWithConcurrency(boards, 4, board => loadBoard(board, now));
-  const matches = results.flatMap(result => result.jobs.flatMap(({ locations, workMode, ...posting }) => {
-    const publishedAt = posting.posted_at.getTime();
-    const title = terms(posting.job_title);
-    if (publishedAt < cutoff || publishedAt > now || query.length === 0 ||
-      !query.every(word => title.includes(word)) || (input.work_mode !== 'any' && workMode !== workModes[input.work_mode])) return [];
+  const matches = results.flatMap(result => result.jobs.flatMap(({ locations, workMode, employmentType, ...posting }) => {
+    if (!matchesDate(posting.posted_at, input.posted, now) ||
+        !matchesTitle(input.query, posting.job_title, employmentType) ||
+        (input.work_mode !== 'any' && workMode !== workModes[input.work_mode])) return [];
     const place = location.length ? locations.find(item => location.every(word => item.terms.includes(word))) : undefined;
     return place ? [{ posting: { ...posting, location: place.label }, stale: result.stale }] : [];
   }));

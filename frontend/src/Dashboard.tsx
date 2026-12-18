@@ -9,7 +9,7 @@ import type { WorkspaceView } from './WorkspaceNav';
 import { applicationStatuses, stageLabels } from './types';
 import type { ApplicationStatus, DateRange, Draft, Job, JobPage, Profile, SearchInput, SearchRun, WorkMode } from './types';
 
-const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'month' };
+const initialFilters: SearchInput = { query: '', location: 'India', work_mode: 'any', posted: 'all' };
 const running = (run: SearchRun | null) => Boolean(run && ['queued', 'fetching', 'scoring'].includes(run.status));
 const statusLabels = {
   queued: 'In the queue', fetching: 'Finding postings', scoring: 'Ranking matches',
@@ -60,7 +60,9 @@ function SearchProgress({ run, onRetry, submitting }: { run: SearchRun; onRetry:
   );
 }
 
-export default function Dashboard({ userId, onSessionExpired }: { userId: string; onSessionExpired: () => void }) {
+export default function Dashboard({ userId, onSessionExpired, client = api, publicDemo = false }: {
+  userId: string; onSessionExpired: () => void; client?: typeof api; publicDemo?: boolean;
+}) {
   const [filters, setFilters] = useState(initialFilters);
   const [profile, setProfile] = useState<Profile | null>();
   const [demoMode, setDemoMode] = useState(false);
@@ -88,7 +90,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
   useEffect(() => {
     const abort = new AbortController();
     let active = true;
-    api.get<{ run: SearchRun | null }>('/searches/latest', abort.signal)
+    client.get<{ run: SearchRun | null }>('/searches/latest', abort.signal)
       .then(({ data }) => {
         if (!active || !data.run) return;
         const latest = data.run;
@@ -101,7 +103,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
         if (err instanceof ApiError && err.status === 401) onSessionExpired();
         else setNotice(errorMessage(err, 'Could not restore the latest search.'));
       });
-    api.get<{ baseResume: { resume_data: Profile } | null; demoMode: boolean }>(`/resume/${userId}`, abort.signal)
+    client.get<{ baseResume: { resume_data: Profile } | null; demoMode: boolean }>(`/resume/${userId}`, abort.signal)
       .then(({ data }) => {
         if (active) {
           setProfile(data.baseResume?.resume_data ?? null);
@@ -116,7 +118,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
       active = false;
       abort.abort();
     };
-  }, [userId, onSessionExpired]);
+  }, [userId, onSessionExpired, client]);
 
   useEffect(() => {
     if (view === 'resume' || (view === 'search' && !runId)) return;
@@ -128,7 +130,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
       try {
         const query = new URLSearchParams({ page: String(page), limit: '10' });
         if (view === 'history' && stage !== 'all') query.set('stage', stage);
-        const { data } = await api.get<JobPage & { run?: SearchRun }>(`${path}?${query}`, abort.signal);
+        const { data } = await client.get<JobPage & { run?: SearchRun }>(`${path}?${query}`, abort.signal);
         if (abort.signal.aborted) return;
         failures = 0;
         setNotice('');
@@ -159,13 +161,13 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
       abort.abort();
       clearTimeout(timer);
     };
-  }, [view, runId, page, revision, stage, userId, onSessionExpired]);
+  }, [view, runId, page, revision, stage, userId, onSessionExpired, client]);
 
   async function startSearch(input: SearchInput) {
     setSubmitting(true);
     setError('');
     try {
-      const { data } = await api.post<{ run: SearchRun }>('/scrape', input);
+      const { data } = await client.post<{ run: SearchRun }>('/scrape', input);
       if (data.run.id !== runId || view !== 'search') setResults(null);
       setRun(data.run);
       setFilters(input);
@@ -189,7 +191,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
   }
 
   async function preview(job: Job) {
-    const { data } = await api.post<{ customizedResume: Draft }>(`/jobs/${encodeURIComponent(job.job_id)}/tailor`);
+    const { data } = await client.post<{ customizedResume: Draft }>(`/jobs/${encodeURIComponent(job.job_id)}/tailor`);
     setDraftError('');
     setDraft({ resume: data.customizedResume, job });
   }
@@ -199,7 +201,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
     setDraftError('');
     setDownloading(true);
     try {
-      const blob = await api.postBlob(`/jobs/${encodeURIComponent(draft.job.job_id)}/resume.pdf`, { draftId: draft.resume.id });
+      const blob = await client.postBlob(`/jobs/${encodeURIComponent(draft.job.job_id)}/resume.pdf`, { draftId: draft.resume.id });
       const href = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = href;
@@ -229,7 +231,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
 
   return (
     <div className="workspace">
-      <WorkspaceNav view={view} onChange={changeView} onSignOut={onSessionExpired} />
+      <WorkspaceNav view={view} onChange={changeView} onSignOut={onSessionExpired} publicDemo={publicDemo} />
       <main className="workspace-main">
         {view === 'search' && (
           <>
@@ -257,14 +259,16 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
                 <label>Date posted
                   <select className="jp-field" value={filters.posted}
                     onChange={event => setFilters({ ...filters, posted: event.target.value as DateRange })}>
-                    <option value="week">Past week</option><option value="day">Past 24 hours</option><option value="month">Past month</option>
+                    <option value="all">Any date</option><option value="month">Past month</option><option value="week">Past week</option><option value="day">Past 24 hours</option>
                   </select>
                 </label>
                 <button className="jp-button jp-primary search-submit" disabled={submitting || !filters.query.trim() || !filters.location.trim()}>
                   <Search size={18} aria-hidden="true" /> {submitting ? 'Starting…' : 'Search jobs'}
                 </button>
               </form>
-              {demoMode && <p className="hero-note">Sample mode uses fictional listings. Try “Frontend Developer” in India.</p>}
+              {demoMode && <p className="hero-note">{publicDemo
+                ? 'Public demo · Fictional jobs and skills · Changes stay in this browser session.'
+                : 'Sample mode uses fictional listings. Try “Frontend Developer” in India.'}</p>}
               {error && <p role="alert" className="hero-note">{error}</p>}
             </section>
             {profile === null && (
@@ -310,7 +314,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
                 <div className="results-heading"><h2>{view === 'history' ? 'Job list' : 'Matching roles'}</h2><span>{results.pagination.total} {results.pagination.total === 1 ? 'result' : 'results'}</span></div>
                 <div className="results-grid">
                   {results.jobs.map(job => <JobCard key={job.job_id} job={job} scoring={view === 'search' && running(run)}
-                    hasProfile={Boolean(profile)} onPreview={preview} onUpdate={updateJob} />)}
+                    hasProfile={Boolean(profile)} onPreview={preview} onUpdate={updateJob} client={client} />)}
                 </div>
               </>
             )}
@@ -322,6 +326,12 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
                 <p>{view === 'history' ? 'Save a posting or change the application filter.'
                   : running(run) ? 'Results appear here as soon as they’re available.'
                   : 'Try a role title, adjust your filters, or search a nearby location.'}</p>
+                {view === 'search' && run && !running(run) && run.posted !== 'all' && (
+                  <button type="button" className="jp-button jp-secondary" style={{ marginTop: 12 }}
+                    disabled={submitting} onClick={() => void startSearch({
+                      query: run.query, location: run.location, work_mode: run.work_mode, posted: 'all',
+                    })}>Search all open dates <ArrowRight size={16} aria-hidden="true" /></button>
+                )}
               </div>
             )}
             {results && results.pagination.totalPages > 1 && (
@@ -340,7 +350,7 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
 
         <section hidden={view !== 'resume'} aria-label="Resume workspace">
           <div className="section-heading"><div><h1>Resume profile</h1><p>Update the experience and skills used for match scores and tailored drafts.</p></div></div>
-          {profile !== undefined && <ProfileEditor initialProfile={profile} demoMode={demoMode} onSaved={setProfile} />}
+          {profile !== undefined && <ProfileEditor initialProfile={profile} demoMode={demoMode} onSaved={setProfile} client={client} />}
           {profile === undefined && !profileError && <p role="status">Loading your profile…</p>}
           {profileError && <p role="alert">{profileError}</p>}
         </section>
@@ -359,11 +369,30 @@ export default function Dashboard({ userId, onSessionExpired }: { userId: string
               <p>{draft.resume.summary}</p>
               <h4>Skills</h4>
               <p>{draft.resume.skills.join(', ') || 'None listed'}</p>
+              {draft.resume.experience.length > 0 && <>
+                <h4>Experience</h4>
+                {draft.resume.experience.map((item, index) => <div className="draft-entry" key={index}>
+                  <strong>{item.job_title} · {item.company}</strong>
+                  <p>{item.description}</p>
+                </div>)}
+              </>}
+              {draft.resume.projects.length > 0 && <>
+                <h4>Projects</h4>
+                {draft.resume.projects.map((item, index) => <div className="draft-entry" key={index}>
+                  <strong>{item.name}</strong><p>{item.description}</p>
+                </div>)}
+              </>}
+              {draft.resume.education.length > 0 && <>
+                <h4>Education</h4>
+                {draft.resume.education.map((item, index) => <div className="draft-entry" key={index}>
+                  <strong>{item.degree}</strong><p>{item.institution} · {item.year}</p>
+                </div>)}
+              </>}
               {draftError && <p role="alert">{draftError}</p>}
             </div>
             <div className="draft-footer">
-              <button type="button" className="jp-button jp-primary" disabled={downloading} onClick={download}>
-                <FileText size={17} aria-hidden="true" /> {downloading ? 'Preparing PDF…' : 'Download PDF'}
+              <button type="button" className="jp-button jp-primary" disabled={downloading} onClick={publicDemo ? () => window.print() : download}>
+                <FileText size={17} aria-hidden="true" /> {publicDemo ? 'Print or save PDF' : downloading ? 'Preparing PDF…' : 'Download PDF'}
               </button>
             </div>
           </>

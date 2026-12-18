@@ -24,7 +24,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open [the local app](http://localhost:5173), create an account, and open **Resume**. Load and save the sample profile, then search **Frontend Developer** in **India**. Open **Match breakdown**, preview the tailored resume, download the PDF, and update the application stage in **Applications**.
+Open [the local app](http://localhost:5173) and choose **Try a sample demo** for a sign-in-free tour with fictional data. The demo supports searching, scores, job tracking and resume preview locally, including browser print or save as PDF. For the full generated PDF workflow, create an account, and open **Resume**. Load and save the sample profile, then search **Frontend Developer** in **India**. Open **Match breakdown**, preview the tailored resume, download the PDF, and update the application stage in **Applications**.
 
 For live mode, set `JOB_SOURCE=auto` and `LLM_API_KEY` on the backend. The frontend uses `http://localhost:8000` by default. Set `VITE_API_URL` before building the frontend when the API is hosted separately. Set `CORS_ORIGIN` on the backend to the frontend origin.
 
@@ -48,12 +48,15 @@ flowchart LR
 
 ### Live sources
 
-- `JOB_SOURCE=auto` searches company career boards first through the [Ashby Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api). If those boards return no usable matches, Job Pilot checks LinkedIn. The default boards focus on employers with India-based technology roles.
+- `JOB_SOURCE=auto` searches company career boards first through the [Ashby Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api). When the first boards yield fewer than five descriptions, Job Pilot checks Youth4work for India searches with Any work mode, optionally Apify, followed by LinkedIn if coverage is still limited. The default boards focus on employers with India-based technology roles. Job Pilot uses the keyless [Youth4work public jobs API](https://mcp.youth4work.com/docs) for additional job and internship listings.
 - `JOB_SOURCE=linkedin` checks LinkedIn first and falls back to the employer boards when no full descriptions are available. LinkedIn availability can change independently of Job Pilot.
 - `JOB_SOURCE=ashby` uses the configured employer boards only. Set `ASHBY_BOARDS` to a comma-separated set of `slug:Employer Name` pairs to change coverage. The board slug is the first segment of its public Ashby jobs URL. Job Pilot serves cached boards for up to 30 minutes when a refresh fails and shows the last refresh time on the search.
 - `JOB_SOURCE=sample` uses fictional postings and local skill-based scores. This mode disables AI-based PDF import.
 
-Job cards identify their source and link to the original posting. Employer board searches apply the selected title, location, workplace mode, and last-publication date filters. Coverage depends on the configured boards. The dashboard defaults to the past month for a new search.
+Job cards identify their source and link to the original posting. Employer board searches apply the selected title, location, workplace mode, and last-publication date filters. Coverage depends on the configured boards. The dashboard defaults to Any date for a new search. Use Past month, Past week, or Past 24 hours for stricter date filtering. When a short date window has no matches, use Search all open dates.
+
+To enable [Apify's Hirebase job search](https://apify.com/hirebase/job-search) as an optional additional source, set server-side `APIFY_API_TOKEN` and `APIFY_MAX_CHARGE_USD` to your chosen per-run budget. For example, `0.10` bounds the maximum charge to $0.10 per invocation. Each request asks for no more than 15 results, caches equivalent searches for ten minutes, and sends only the search filters. Leave either value unset to keep this paid source disabled.
+
 
 ## Deploy and upgrade
 

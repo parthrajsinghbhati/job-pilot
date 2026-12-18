@@ -16,6 +16,16 @@ globalThis.fetch = async (input, options) => {
       jobUrl: `https://jobs.ashbyhq.com/fixture/06782d3d-a3e0-4440-9b41-c58b6ce5633${index}`,
     })),
   });
+  if (hostname === 'mcp.youth4work.com') {
+    const entry = {
+      id: 248779, title: 'Associate Software Development Engineer (SDE) Internship',
+      company: 'Example Data', type: 'internship', city: 'Bangalore', posted: '2026-01-01',
+      url: 'https://www.cos.youth4work.com/example-data/jobs/248779-associate-sde-intern',
+    };
+    return Response.json(String(input).endsWith('/search_jobs')
+      ? { results: [entry] }
+      : { ...entry, state: 'Karnataka', description: 'Build dashboards in React. Maintain unit tests and PostgreSQL migrations.' });
+  }
   if (hostname === 'api.groq.com') {
     const body = JSON.parse(options?.body ?? '{}');
     if (!body.messages?.some(message => message.content.includes('Maintain unit tests and PostgreSQL migrations'))) {

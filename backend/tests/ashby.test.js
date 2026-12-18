@@ -51,3 +51,12 @@ test('a failed refresh uses recent cached postings and waits before retrying', a
   assert.equal((await searchAshby(input, boards)).matches[0].stale, true);
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test('internship title aliases include SDE and engineering but exclude internal roles', () => {
+  const { matchesTitle, matchesDate } = require('../dist/services/searchMatching');
+  assert.equal(matchesTitle('Software Engineer Intern', 'Associate Software Development Engineer (SDE) Internship'), true);
+  assert.equal(matchesTitle('Software Engineer Intern', 'Software Engineer, Internal Products'), false);
+  assert.equal(matchesTitle('Software Engineer Intern', 'Software Engineering', 'Intern'), true);
+  assert.equal(matchesDate(new Date('2026-01-01'), 'all', Date.parse('2026-12-01')), true);
+  assert.equal(matchesDate(new Date('2026-01-01'), 'month', Date.parse('2026-12-01')), false);
+});

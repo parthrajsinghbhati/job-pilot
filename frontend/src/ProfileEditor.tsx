@@ -70,7 +70,7 @@ function ResumeEntries<T extends Record<keyof T, string>>({
   );
 }
 
-export default function ProfileEditor({ initialProfile, demoMode, onSaved }: { initialProfile: Profile | null; demoMode: boolean; onSaved: (profile: Profile) => void }) {
+export default function ProfileEditor({ initialProfile, demoMode, onSaved, client = api }: { initialProfile: Profile | null; demoMode: boolean; onSaved: (profile: Profile) => void; client?: typeof api }) {
   const [profile, setProfile] = useState(() => initialProfile ? clean(initialProfile) : emptyProfile);
   const [skillText, setSkillText] = useState(() => initialProfile?.skills.join(', ') ?? '');
   const [busy, setBusy] = useState(false);
@@ -96,7 +96,7 @@ export default function ProfileEditor({ initialProfile, demoMode, onSaved }: { i
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
-      const { data } = await api.post<{ structuredData: Profile }>('/resume/parse', { fileBase64: base64 });
+      const { data } = await client.post<{ structuredData: Profile }>('/resume/parse', { fileBase64: base64 });
       setProfile(clean(data.structuredData));
       setSkillText(data.structuredData.skills.join(', '));
       setMessage('Review the extracted details, then save your profile.');
@@ -114,7 +114,7 @@ export default function ProfileEditor({ initialProfile, demoMode, onSaved }: { i
     try {
       const skills = skillText.split(',').map(skill => skill.trim()).filter(Boolean);
       const updated = { ...profile, skills };
-      await api.post('/resume', { resume_data: updated });
+      await client.post('/resume', { resume_data: updated });
       onSaved(updated);
       setMessage('Profile saved. Run a search to refresh match scores.');
     } catch (error) {

@@ -1,5 +1,5 @@
 export type WorkMode = 'any' | 'onsite' | 'remote' | 'hybrid';
-export type DateRange = 'day' | 'week' | 'month';
+export type DateRange = 'day' | 'week' | 'month' | 'all';
 export type SearchStatus = 'queued' | 'fetching' | 'scoring' | 'completed' | 'partial' | 'failed';
 
 export interface SearchInput {

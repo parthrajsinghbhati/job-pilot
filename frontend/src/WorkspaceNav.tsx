@@ -6,10 +6,11 @@ export function Wordmark() {
   return <span className="jp-brand"><span className="jp-brand-icon"><Compass size={23} aria-hidden="true" /></span>Job Pilot<span className="brand-period">.</span></span>;
 }
 
-export default function WorkspaceNav({ view, onChange, onSignOut }: {
+export default function WorkspaceNav({ view, onChange, onSignOut, publicDemo = false }: {
   view: WorkspaceView;
   onChange: (view: WorkspaceView) => void;
   onSignOut: () => void;
+  publicDemo?: boolean;
 }) {
   const items = [
     { key: 'search', label: 'Discover', Icon: Search },
@@ -27,7 +28,7 @@ export default function WorkspaceNav({ view, onChange, onSignOut }: {
         ))}
       </nav>
       <button type="button" className="workspace-nav-button signout" onClick={onSignOut}>
-        <LogOut size={18} aria-hidden="true" /><span>Sign out</span>
+        <LogOut size={18} aria-hidden="true" /><span>{publicDemo ? 'Exit demo' : 'Sign out'}</span>
       </button>
     </aside>
   );

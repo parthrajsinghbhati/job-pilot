@@ -197,3 +197,12 @@ button:disabled { cursor: not-allowed; }
   .stage-filter { flex: unset; width: 100%; }
   .workspace-nav-button { gap: 5px; padding-inline: 8px; font-size: 13px; }
 }
+
+.draft-entry + .draft-entry { margin-top: 9px; }
+@media print {
+  body:has(.draft-dialog[open]) .workspace-sidebar, body:has(.draft-dialog[open]) .workspace-main,
+  .draft-footer, .draft-heading, .draft-hint { display: none !important; }
+  .draft-dialog[open] { position: static; width: 100%; max-height: none; margin: 0; border: 0; overflow: visible; }
+  .draft-dialog::backdrop { display: none; }
+  .draft-body { padding: 0; color: #000; }
+}

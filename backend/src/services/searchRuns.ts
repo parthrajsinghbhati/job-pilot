@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type SearchRun } from '@prisma/client';
 import { DEMO_MODE, JOB_SOURCE } from '../config';
+import { apifyEnabled, searchApify } from './apifyService';
+import { searchYouth4work } from './youth4workService';
 import { searchAshby } from './ashbyService';
 import { sampleListings, samplePosting } from './sampleJobs';
 import { prisma } from '../lib/prisma';
@@ -11,7 +13,7 @@ import { scoreJobIds } from './scoreService';
 
 const leaseMs = 120_000;
 const maxAttempts = 2;
-type Provider = 'ashby' | 'linkedin' | 'sample';
+type Provider = 'ashby' | 'linkedin' | 'sample' | 'youth4work' | 'apify';
 
 interface SearchAttempt {
   found: number;
@@ -203,6 +205,31 @@ async function searchEmployerBoards(run: SearchRun, input: SearchInput, foundBef
   return { found: matches.length, descriptions: matches.length, available, warnings };
 }
 
+async function searchIndiaJobs(run: SearchRun, input: SearchInput, foundBefore: number): Promise<SearchAttempt> {
+  const { postings, found, failed, available } = await searchYouth4work(input);
+  await updateRun(run, { found: foundBefore + found });
+  await savePostings(run, 'youth4work', postings, true);
+  return {
+    found, descriptions: postings.length, available,
+    warnings: [
+      !available && 'Youth4work listings were unavailable.',
+      failed > 0 && `Youth4work details were unavailable for ${failed} postings.`,
+    ].filter((warning): warning is string => Boolean(warning)),
+  };
+}
+
+async function searchAdditionalJobs(run: SearchRun, input: SearchInput, foundBefore: number): Promise<SearchAttempt> {
+  let postings: Posting[];
+  try {
+    postings = await searchApify(input);
+  } catch {
+    return { found: 0, descriptions: 0, available: false, warnings: ['Apify listings were unavailable.'] };
+  }
+  await updateRun(run, { found: foundBefore + postings.length });
+  await savePostings(run, 'apify', postings, true);
+  return { found: postings.length, descriptions: postings.length, available: true, warnings: [] };
+}
+
 async function runSearch(run: SearchRun) {
   try {
     const start = Date.now();
@@ -210,8 +237,22 @@ async function runSearch(run: SearchRun) {
     const employerFirst = JOB_SOURCE === 'auto' || JOB_SOURCE === 'ashby';
     const first = await (employerFirst ? searchEmployerBoards : searchLinkedIn)(run, input, 0);
     const attempts = [first];
-    if (!first.descriptions && JOB_SOURCE !== 'ashby' && !DEMO_MODE) {
-      attempts.push(await (employerFirst ? searchLinkedIn : searchEmployerBoards)(run, input, first.found));
+    const count = (field: 'found' | 'descriptions') => attempts.reduce((total, attempt) => total + attempt[field], 0);
+    if (JOB_SOURCE !== 'ashby' && !DEMO_MODE) {
+      if (!employerFirst && count('descriptions') === 0) {
+        attempts.push(await searchEmployerBoards(run, input, count('found')));
+      }
+      if (input.work_mode === 'any' && count('descriptions') < 5) {
+        attempts.push(await searchIndiaJobs(run, input, count('found')));
+      }
+      if (count('descriptions') < 5 && apifyEnabled()) {
+        await updateRun(run, { lease_until: new Date(Date.now() + leaseMs) });
+        attempts.push(await searchAdditionalJobs(run, input, count('found')));
+      }
+      if (employerFirst && count('descriptions') < 5) {
+        await updateRun(run, { lease_until: new Date(Date.now() + leaseMs) });
+        attempts.push(await searchLinkedIn(run, input, count('found')));
+      }
     }
 
     const sourcesMs = Date.now() - start;

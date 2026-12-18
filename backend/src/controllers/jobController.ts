@@ -6,6 +6,7 @@ import type { AuthRequest } from '../middleware/authMiddleware';
 import { primaryClient as llmClient } from '../services/llmService';
 import { digest, getResumeProfile, professionalEvidence } from '../services/scoreService';
 import { generateResumePdf } from '../services/pdfService';
+import { apifyEnabled } from '../services/apifyService';
 import { searchSchema } from '../services/scraperService';
 import { wakeSearchWorker } from '../services/searchRuns';
 import { JOB_SOURCE, LLM_MODEL } from '../config';
@@ -13,7 +14,9 @@ import { sampleFit } from '../services/sampleJobs';
 import { logger } from '../utils/logger';
 
 export const getHealth = (_req: Request, res: Response) => {
-  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE });
+  const providers = JOB_SOURCE === 'sample' ? ['sample']
+    : JOB_SOURCE === 'ashby' ? ['ashby'] : ['ashby', 'youth4work', ...(apifyEnabled() ? ['apify'] : []), 'linkedin'];
+  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE, providers });
 };
 
 export const getReady = async (_req: Request, res: Response) => {

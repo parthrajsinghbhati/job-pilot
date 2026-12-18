@@ -10,12 +10,21 @@ function postingLink(job: Job) {
     return `https://www.linkedin.com/jobs/view/${id}/`;
   }
   const ashbyPath = /^[a-z0-9][a-z0-9_.-]*\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  return job.provider === 'ashby' && ashbyPath.test(id) ? `https://jobs.ashbyhq.com/${id}` : null;
+  if (job.provider === 'ashby' && ashbyPath.test(id)) return `https://jobs.ashbyhq.com/${id}`;
+  if (job.provider === 'apify') {
+    try {
+      const url = new URL(id);
+      return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+  }
+  const youthPath = /^[a-z0-9][a-z0-9_-]*\/jobs\/\d+(?:-[a-z0-9][a-z0-9_-]*)?$/i;
+  return job.provider === 'youth4work' && youthPath.test(id) ? `https://www.cos.youth4work.com/${id}` : null;
 }
 
-export default function JobCard({ job, scoring, hasProfile, onUpdate, onPreview }: {
+export default function JobCard({ job, scoring, hasProfile, onUpdate, onPreview, client = api }: {
   job: Job;
   scoring: boolean;
+  client?: typeof api;
   hasProfile: boolean;
   onUpdate: (job: Job) => void;
   onPreview: (job: Job) => Promise<void>;
@@ -28,7 +37,7 @@ export default function JobCard({ job, scoring, hasProfile, onUpdate, onPreview 
   const company = job.company || 'Company unavailable';
   const title = job.job_title || 'Untitled posting';
   const source = job.provider === 'ashby' ? 'Employer careers page'
-    : job.provider === 'sample' ? 'Sample posting' : 'LinkedIn';
+    : job.provider === 'youth4work' ? 'Youth4work' : job.provider === 'apify' ? 'Apify / Hirebase' : job.provider === 'sample' ? 'Sample posting' : 'LinkedIn';
   const stage = applicationStatuses.find(value => value === job.status) ?? 'new';
   const score = job.resume_score;
   const explanation = job.score_reasoning;
@@ -38,7 +47,7 @@ export default function JobCard({ job, scoring, hasProfile, onUpdate, onPreview 
     setBusy(true);
     setMessage('');
     try {
-      const { data } = await api.patch<{ job: Job }>(`/jobs/${encodeURIComponent(job.job_id)}`, changes);
+      const { data } = await client.patch<{ job: Job }>(`/jobs/${encodeURIComponent(job.job_id)}`, changes);
       onUpdate(data.job);
       setMessage(changes.notes === undefined ? 'Stage updated.' : 'Note saved.');
     } catch (error) {

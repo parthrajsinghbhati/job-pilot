@@ -11,7 +11,7 @@ export const searchSchema = z.object({
   query: z.string().trim().min(1).max(120),
   location: z.string().trim().min(1).max(120).default('India'),
   work_mode: z.enum(['any', 'onsite', 'remote', 'hybrid']).default('any'),
-  posted: z.enum(['day', 'week', 'month']).default('week'),
+  posted: z.enum(['day', 'week', 'month', 'all']).default('week'),
 });
 
 export type SearchInput = z.infer<typeof searchSchema>;
@@ -95,9 +95,9 @@ export async function fetchListingPage(input: SearchInput, start: number, signal
   const params = new URLSearchParams({
     keywords: input.query,
     location: input.location,
-    f_TPR: `r${dateRanges[input.posted]}`,
     start: String(start),
   });
+  if (input.posted !== 'all') params.set('f_TPR', `r${dateRanges[input.posted]}`);
   if (input.work_mode !== 'any') params.set('f_WT', workModes[input.work_mode]);
   return parseListings(await fetchHtml(`${source}/seeMoreJobPostings/search?${params}`, signal));
 }
