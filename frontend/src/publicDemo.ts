@@ -23,6 +23,7 @@ export function createPublicDemo(): typeof api {
   let profile = structuredClone(exampleProfile);
   let run: SearchRun | null = null;
   let resultIds: string[] = [];
+  let suggestions: string[] = [];
   const jobs = new Map<string, Job>();
 
   function score(listing: typeof listings[number]) {
@@ -41,11 +42,31 @@ export function createPublicDemo(): typeof api {
   function search(input: SearchInput) {
     const time = new Date().toISOString();
     const words = input.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const selected = listings.filter(listing =>
-      words.every(word => listing.title.toLowerCase().includes(word)) &&
+    const eligible = listings.filter(listing =>
       listing.location.toLowerCase().includes(input.location.toLowerCase().trim()) &&
       (input.work_mode === 'any' || input.work_mode === listing.mode),
     );
+    let selected = eligible.filter(listing => words.every(word => listing.title.toLowerCase().includes(word)));
+    suggestions = [];
+    let related: string | null = null;
+    const roleSearch = words.some(word => ['sde', 'swe', 'software', 'developer', 'engineer', 'intern', 'internship'].includes(word));
+    if (roleSearch) {
+      const internship = words.some(word => ['intern', 'internship'].includes(word));
+      const titles = internship
+        ? ['Software Engineer Intern', 'Software Developer Intern', 'Software Development Engineer Intern']
+        : ['Software Engineer', 'Software Developer', 'Software Development Engineer', 'Frontend Developer'];
+      suggestions = titles.filter(title => title.toLowerCase() !== input.query.toLowerCase());
+      if (selected.length === 0) {
+        for (const title of suggestions) {
+          const terms = title.toLowerCase().split(' ');
+          selected = eligible.filter(listing => terms.every(term => listing.title.toLowerCase().includes(term)));
+          if (selected.length) {
+            related = title;
+            break;
+          }
+        }
+      }
+    }
     resultIds = selected.map(listing => {
       const prior = jobs.get(listing.id);
       jobs.set(listing.id, {
@@ -58,7 +79,9 @@ export function createPublicDemo(): typeof api {
     });
     run = {
       ...input, id: crypto.randomUUID(), status: 'completed', found: selected.length, saved: selected.length,
-      scored: selected.length, message: selected.length ? null : 'No fictional postings match the filters.',
+      scored: selected.length, message: related
+        ? `No usable postings returned for "${input.query}". Showing related postings for "${related}" with the same filters.`
+        : selected.length ? null : 'No fictional postings match the filters.',
       created_at: time, first_result_at: selected.length ? time : null, finished_at: time,
     };
     return run;
@@ -81,7 +104,7 @@ export function createPublicDemo(): typeof api {
       if (path === '/searches/latest') return response<T>({ run });
       if (path.startsWith('/resume/')) return response<T>({ baseResume: { resume_data: profile }, demoMode: true });
       if (path.startsWith('/searches/')) {
-        return response<T>({ run, ...page(resultIds.map(id => jobs.get(id)!), url.searchParams) });
+        return response<T>({ run, ...page(resultIds.map(id => jobs.get(id)!), url.searchParams), suggestions });
       }
       if (path.startsWith('/jobs/')) {
         const stage = url.searchParams.get('stage');

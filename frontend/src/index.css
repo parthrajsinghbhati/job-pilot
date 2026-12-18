@@ -206,3 +206,13 @@ button:disabled { cursor: not-allowed; }
   .draft-dialog::backdrop { display: none; }
   .draft-body { padding: 0; color: #000; }
 }
+
+.related-searches {
+  margin-top: 18px; padding: 16px 20px; border: 1px solid var(--line);
+  border-radius: 14px; background: #fff;
+}
+.related-searches h2 { font-weight: 730; font-size: 16px; }
+.related-searches p { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.related-searches ul { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.related-searches li { min-width: 0; max-width: 100%; }
+.related-searches .jp-button { white-space: normal; text-align: left; }

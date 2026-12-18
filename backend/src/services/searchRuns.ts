@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type SearchRun } from '@prisma/client';
 import { DEMO_MODE, JOB_SOURCE } from '../config';
+import { relatedJobTitles } from './relatedJobTitles';
+import { searchTerms } from './searchMatching';
 import { apifyEnabled, searchApify } from './apifyService';
 import { searchYouth4work } from './youth4workService';
 import { searchAshby } from './ashbyService';
@@ -230,6 +232,44 @@ async function searchAdditionalJobs(run: SearchRun, input: SearchInput, foundBef
   return { found: postings.length, descriptions: postings.length, available: true, warnings: [] };
 }
 
+function checkingRelatedTitle(query: string) {
+  return `Checking related job title "${query}".`;
+}
+
+function showingRelatedTitle(query: string) {
+  return `Showing related postings for "${query}".`;
+}
+
+async function searchRelatedPostings(run: SearchRun, input: SearchInput, foundBefore: number) {
+  const related = relatedJobTitles(input.query);
+  const attempts: SearchAttempt[] = [];
+  const previous = new Set([searchTerms(input.query).sort().join(' ')]);
+  const found = () => foundBefore + attempts.reduce((total, attempt) => total + attempt.found, 0);
+  const foundResults = (attempt: SearchAttempt) => attempt.descriptions > 0;
+
+  // Employer boards are cached locally, so equivalent queries can try other titles
+  // without running another paid actor or repeating a rate-limited LinkedIn request.
+  for (const query of related) {
+    const key = searchTerms(query).sort().join(' ');
+    if (!DEMO_MODE && previous.has(key)) continue;
+    previous.add(key);
+    if (attempts.length >= (DEMO_MODE ? related.length : 3)) break;
+    await updateRun(run, { message: checkingRelatedTitle(query) });
+    const attempt = await (DEMO_MODE ? searchLinkedIn : searchEmployerBoards)(run, { ...input, query }, found());
+    attempts.push(attempt);
+    if (foundResults(attempt)) return { query, attempts };
+  }
+
+  if (!DEMO_MODE && JOB_SOURCE !== 'ashby' && input.work_mode === 'any' && related.length) {
+    const query = related[0];
+    await updateRun(run, { message: checkingRelatedTitle(query) });
+    const attempt = await searchIndiaJobs(run, { ...input, query }, found());
+    attempts.push(attempt);
+    if (foundResults(attempt)) return { query, attempts };
+  }
+  return { query: null, attempts };
+}
+
 async function runSearch(run: SearchRun) {
   try {
     const start = Date.now();
@@ -255,12 +295,32 @@ async function runSearch(run: SearchRun) {
       }
     }
 
-    const sourcesMs = Date.now() - start;
-    const jobs = await prisma.searchResult.findMany({
+    const getSavedJobs = () => prisma.searchResult.findMany({
       where: { run_id: run.id }, select: { job_id: true },
     });
-    const sourceWarnings = attempts.flatMap(attempt => attempt.warnings);
-    const found = attempts.reduce((count, attempt) => count + attempt.found, 0);
+    let jobs = await getSavedJobs();
+    const recoveredTitle = run.attempts > 1 && jobs.length
+      ? relatedJobTitles(input.query).find(title =>
+          run.message === checkingRelatedTitle(title) || run.message === showingRelatedTitle(title),
+        )
+      : undefined;
+    let relatedQuery: string | null = recoveredTitle ?? null;
+    if (jobs.length === 0 && relatedJobTitles(input.query).length > 0) {
+      await updateRun(run, {
+        message: 'No usable postings returned. Checking related job titles.',
+        lease_until: new Date(Date.now() + leaseMs),
+      });
+      const result = await searchRelatedPostings(run, input, count('found'));
+      attempts.push(...result.attempts);
+      relatedQuery = result.query;
+      if (relatedQuery) {
+        jobs = await getSavedJobs();
+        await updateRun(run, { message: showingRelatedTitle(relatedQuery) });
+      }
+    }
+    const sourcesMs = Date.now() - start;
+    const sourceWarnings = [...new Set(attempts.flatMap(attempt => attempt.warnings))];
+    const found = Math.max(jobs.length, count('found'));
     if (!jobs.length && (found > 0 || attempts.every(attempt => !attempt.available))) {
       await updateRun(run, {
         status: 'failed', lease_until: null, finished_at: new Date(),
@@ -278,6 +338,9 @@ async function runSearch(run: SearchRun) {
         )
       : { scored: 0, failed: 0, timedOut: 0, requested: 0, hasResume: false, profileChanged: false };
     const warnings = [
+      relatedQuery && (recoveredTitle
+        ? `Includes related postings for "${relatedQuery}" with the same filters.`
+        : `No usable postings returned for "${input.query}". Showing related postings for "${relatedQuery}" with the same filters.`),
       ...sourceWarnings,
       ranking.profileChanged && 'The resume changed during scoring. Run this search again for updated scores.',
       ranking.failed > 0 && `Could not score ${ranking.failed} postings.`,
@@ -287,7 +350,7 @@ async function runSearch(run: SearchRun) {
     ].filter(Boolean).join(' ');
     const status = sourceWarnings.length || ranking.failed || ranking.timedOut || ranking.profileChanged ? 'partial' : 'completed';
     await updateRun(run, {
-      status, scored: ranking.scored, finished_at: new Date(), lease_until: null,
+      status, found, scored: ranking.scored, finished_at: new Date(), lease_until: null,
       message: warnings || null,
     });
     const timings = await prisma.searchRun.findUnique({

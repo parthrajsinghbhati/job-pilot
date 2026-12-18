@@ -116,6 +116,32 @@ test('demo search, account isolation, tracking, score refresh, and reviewed PDF'
   assert.deepEqual(empty.jobs, []);
   assert.equal((await json('/searches/latest', { token: first.token })).run.id, empty.run.id);
 
+  const related = await search(first.token, 'Frontend Engineer');
+  assert.equal(related.run.status, 'completed');
+  assert.equal(related.run.query, 'Frontend Engineer');
+  assert.match(related.run.message, /Showing related postings for "Frontend Developer"/);
+  assert.ok(related.suggestions.includes('Frontend Developer'));
+  assert.equal(related.jobs.length, 1);
+  assert.equal(related.jobs[0].job_title, 'Frontend Developer');
+
+  const interruptedRelated = await db.searchRun.create({ data: {
+    user_id: first.user.id, query: 'Frontend Engineer', location: 'India',
+    work_mode: 'any', posted: 'all', status: 'scoring', attempts: 1,
+    saved: 1, found: 1, message: 'Showing related postings for "Frontend Developer".',
+    lease_until: new Date(Date.now() - 1000),
+    results: { create: { job_id: firstJob.job_id } },
+  } });
+  const recoveredRelated = await finishSearch(first.token, interruptedRelated.id);
+  assert.match(recoveredRelated.run.message, /Includes related postings for "Frontend Developer"/);
+  assert.equal(recoveredRelated.run.found, 1);
+  const noRemote = await json('/scrape', { method: 'POST', token: first.token,
+    body: { query: 'Frontend Engineer', location: 'India', work_mode: 'remote', posted: 'week' },
+  }, 202);
+  const strict = await finishSearch(first.token, noRemote.run.id);
+  assert.equal(strict.run.saved, 0);
+  assert.ok(strict.suggestions.includes('Frontend Developer'));
+  assert.equal(strict.run.work_mode, 'remote');
+  assert.equal(strict.run.posted, 'week');
   await saveProfile(first.token, ['React', 'TypeScript', 'Accessibility', 'Playwright']);
   const history = await json(`/jobs/${first.user.id}`, { token: first.token });
   assert.equal(history.jobs[0].resume_score, null);

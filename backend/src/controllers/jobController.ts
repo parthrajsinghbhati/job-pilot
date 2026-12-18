@@ -7,6 +7,7 @@ import { primaryClient as llmClient } from '../services/llmService';
 import { digest, getResumeProfile, professionalEvidence } from '../services/scoreService';
 import { generateResumePdf } from '../services/pdfService';
 import { apifyEnabled } from '../services/apifyService';
+import { relatedJobTitles } from '../services/relatedJobTitles';
 import { searchSchema } from '../services/scraperService';
 import { wakeSearchWorker } from '../services/searchRuns';
 import { JOB_SOURCE, LLM_MODEL } from '../config';
@@ -16,7 +17,7 @@ import { logger } from '../utils/logger';
 export const getHealth = (_req: Request, res: Response) => {
   const providers = JOB_SOURCE === 'sample' ? ['sample']
     : JOB_SOURCE === 'ashby' ? ['ashby'] : ['ashby', 'youth4work', ...(apifyEnabled() ? ['apify'] : []), 'linkedin'];
-  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE, providers });
+  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE, providers, related_titles: true });
 };
 
 export const getReady = async (_req: Request, res: Response) => {
@@ -92,7 +93,8 @@ export const getSearch = async (req: AuthRequest, res: Response) => {
   const response = await listJobs(req, {
     user_id, search_results: { some: { run_id: run.id } },
   });
-  res.json({ run, ...response });
+  const finished = ['completed', 'partial', 'failed'].includes(run.status);
+  res.json({ run, ...response, suggestions: finished ? relatedJobTitles(run.query) : [] });
 };
 
 export const getAgentStatus = async (req: AuthRequest, res: Response) => {

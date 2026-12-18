@@ -42,6 +42,7 @@ export interface Job {
 
 export interface JobPage {
   jobs: Job[];
+  suggestions?: string[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 

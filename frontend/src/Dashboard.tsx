@@ -307,6 +307,25 @@ export default function Dashboard({ userId, onSessionExpired, client = api, publ
           </div>
         )}
 
+        {view === 'search' && run && !running(run) && !!results?.suggestions?.length && (
+          <section className="related-searches" aria-label="Related job titles">
+            <div>
+              <h2>Related job titles</h2>
+              <p>Try another title with the same location, work mode, and date range.</p>
+            </div>
+            <ul>
+              {results.suggestions.map(query => (
+                <li key={query}>
+                  <button type="button" className="jp-button jp-secondary" disabled={submitting}
+                    onClick={() => void startSearch({
+                      query, location: run.location, work_mode: run.work_mode, posted: run.posted,
+                    })}>{query} <ArrowRight size={14} aria-hidden="true" /></button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         {view !== 'resume' && (
           <section className="results-section" aria-label={view === 'history' ? 'Tracked and discovered jobs' : 'Search results'}>
             {!!results?.jobs.length && (

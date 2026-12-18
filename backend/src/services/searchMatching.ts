@@ -6,7 +6,7 @@ export function searchTerms(value: string): string[] {
     .replace(/\bsoftware (?:development|engineering)(?: engineer)?\b/g, 'software engineer')
     .replace(/\bsde\b/g, 'software engineer')
     .replace(/\b(?:developers?|engineers?|engineering)\b/g, 'engineer')
-    .replace(/\binternships?\b/g, 'intern')
+    .replace(/\b(?:interns|internships?)\b/g, 'intern')
     .replace(/\bbangalore\b/g, 'bengaluru')
     .match(/[\p{L}\p{N}+#]+/gu) ?? [];
 }
