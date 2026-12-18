@@ -121,6 +121,7 @@ test('demo search, account isolation, tracking, score refresh, and reviewed PDF'
   assert.equal(related.run.query, 'Frontend Engineer');
   assert.match(related.run.message, /Showing related postings for "Frontend Developer"/);
   assert.ok(related.suggestions.includes('Frontend Developer'));
+  assert.equal(related.suggestionSource, 'mapping');
   assert.equal(related.jobs.length, 1);
   assert.equal(related.jobs[0].job_title, 'Frontend Developer');
 
@@ -227,4 +228,30 @@ test('India internship search finds and scores a matching older open posting on 
   const recent = await json('/scrape', { method: 'POST', token, body: { ...input, posted: 'month' } }, 202);
   const noOldJobs = await finishSearch(token, recent.run.id);
   assert.equal(noOldJobs.run.saved, 0);
+});
+
+test('AI title suggestions are persisted and recover an unfamiliar title search', integrationOptions, async t => {
+  const db = new PrismaClient({ datasourceUrl: database });
+  t.after(() => db.$disconnect());
+  await startServer(t, { JOB_SOURCE: 'auto', ASHBY_BOARDS: 'fixture:Example Employer', LLM_API_KEY: 'test-only' },
+    ['--require', './tests/fixtures/fallback-fetch.cjs']);
+  const { token } = await account();
+  await saveProfile(token, ['React']);
+  const input = { query: 'Web Application Programmer', location: 'India', work_mode: 'hybrid', posted: 'week' };
+  const { run } = await json('/scrape', { method: 'POST', token, body: input }, 202);
+  const result = await finishSearch(token, run.id);
+  assert.equal(result.suggestionSource, 'ai');
+  assert.deepEqual(result.suggestions, ['Fullstack Software Engineer', 'Full Stack Developer']);
+  assert.equal(result.run.query, input.query);
+  assert.equal(result.run.work_mode, input.work_mode);
+  assert.equal(result.run.posted, input.posted);
+  assert.match(result.run.message, /Showing related postings for "Fullstack Software Engineer"/);
+  assert.equal(result.run.saved, 5);
+  assert.equal(result.run.scored, 5);
+  const stored = await db.searchRun.findUnique({ where: { id: run.id } });
+  assert.deepEqual(stored.related_suggestions, { source: 'ai', titles: result.suggestions });
+  assert.equal(stored.related_query, 'Fullstack Software Engineer');
+  const refreshed = await json(`/searches/${run.id}`, { token });
+  assert.deepEqual(refreshed.suggestions, result.suggestions);
+  assert.equal(refreshed.suggestionSource, 'ai');
 });

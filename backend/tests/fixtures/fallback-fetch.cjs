@@ -28,6 +28,11 @@ globalThis.fetch = async (input, options) => {
   }
   if (hostname === 'api.groq.com') {
     const body = JSON.parse(options?.body ?? '{}');
+    if (body.messages?.some(message => message.content.includes('"jobTitle":"Web Application Programmer"'))) {
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ titles: ['Fullstack Software Engineer', 'Full Stack Developer'] }) } }],
+      });
+    }
     if (!body.messages?.some(message => message.content.includes('Maintain unit tests and PostgreSQL migrations'))) {
       return Response.json({ error: { message: 'Description missing from scoring input' } }, { status: 400 });
     }

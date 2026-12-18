@@ -7,7 +7,7 @@ import { primaryClient as llmClient } from '../services/llmService';
 import { digest, getResumeProfile, professionalEvidence } from '../services/scoreService';
 import { generateResumePdf } from '../services/pdfService';
 import { apifyEnabled } from '../services/apifyService';
-import { relatedJobTitles } from '../services/relatedJobTitles';
+import { localTitleSuggestions, suggestionsSchema } from '../services/hybridTitleSuggestions';
 import { searchSchema } from '../services/scraperService';
 import { wakeSearchWorker } from '../services/searchRuns';
 import { JOB_SOURCE, LLM_MODEL } from '../config';
@@ -17,7 +17,7 @@ import { logger } from '../utils/logger';
 export const getHealth = (_req: Request, res: Response) => {
   const providers = JOB_SOURCE === 'sample' ? ['sample']
     : JOB_SOURCE === 'ashby' ? ['ashby'] : ['ashby', 'youth4work', ...(apifyEnabled() ? ['apify'] : []), 'linkedin'];
-  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE, providers, related_titles: true });
+  res.json({ status: 'ok', node: process.version, job_source: JOB_SOURCE, providers, related_titles: true, hybrid_related_titles: true });
 };
 
 export const getReady = async (_req: Request, res: Response) => {
@@ -86,7 +86,7 @@ export const getSearch = async (req: AuthRequest, res: Response) => {
   const user_id = req.user!.userId;
   const run = await prisma.searchRun.findFirst({
     where: { id: id.data, user_id },
-    select: runPublicFields,
+    select: { ...runPublicFields, related_suggestions: true },
   });
   if (!run) return res.status(404).json({ error: 'Search not found.' });
 
@@ -94,7 +94,14 @@ export const getSearch = async (req: AuthRequest, res: Response) => {
     user_id, search_results: { some: { run_id: run.id } },
   });
   const finished = ['completed', 'partial', 'failed'].includes(run.status);
-  res.json({ run, ...response, suggestions: finished ? relatedJobTitles(run.query) : [] });
+  const { related_suggestions, ...publicRun } = run;
+  const stored = suggestionsSchema.safeParse(related_suggestions);
+  const suggestions = stored.success ? stored.data : localTitleSuggestions(run.query);
+  res.json({
+    run: publicRun, ...response,
+    suggestions: finished ? suggestions.titles : [],
+    suggestionSource: finished ? suggestions.source : undefined,
+  });
 };
 
 export const getAgentStatus = async (req: AuthRequest, res: Response) => {

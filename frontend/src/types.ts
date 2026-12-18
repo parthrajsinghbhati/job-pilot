@@ -43,6 +43,7 @@ export interface Job {
 export interface JobPage {
   jobs: Job[];
   suggestions?: string[];
+  suggestionSource?: 'mapping' | 'ai' | 'fallback';
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 

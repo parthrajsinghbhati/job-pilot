@@ -311,7 +311,7 @@ export default function Dashboard({ userId, onSessionExpired, client = api, publ
           <section className="related-searches" aria-label="Related job titles">
             <div>
               <h2>Related job titles</h2>
-              <p>Try another title with the same location, work mode, and date range.</p>
+              <p>{results.suggestionSource === 'ai' ? 'AI-generated title alternatives. ' : ''}Try another title with the same location, work mode, and date range.</p>
             </div>
             <ul>
               {results.suggestions.map(query => (

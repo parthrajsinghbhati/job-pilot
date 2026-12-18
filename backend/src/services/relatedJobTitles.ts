@@ -46,7 +46,7 @@ const families: RoleFamily[] = [
     titles: ['Teacher', 'Lecturer', 'Tutor', 'Educator', 'Assistant Professor'] },
 ];
 
-function normalize(value: string) {
+export function normalizeJobTitle(value: string) {
   return value.toLowerCase().replace(/\binterns\b/g, 'intern').replace(/[^\p{L}\p{N}+#.]+/gu, ' ').trim().replace(/\s+/g, ' ');
 }
 
@@ -57,12 +57,10 @@ function format(value: string) {
   return value.split(' ').filter(Boolean).map(word => variants[word] ?? word[0].toUpperCase() + word.slice(1)).join(' ');
 }
 
-export function relatedJobTitles(query: string): string[] {
-  const cleaned = normalize(query);
-  if (!cleaned) return [];
+function findRoleFamily(cleaned: string) {
   // Specific role families outrank the generic developer/engineer family.
   const matches = families.flatMap(family => family.aliases.flatMap(alias => {
-    const normalized = normalize(alias);
+    const normalized = normalizeJobTitle(alias);
     return ` ${cleaned} `.includes(` ${normalized} `) ? [{ family, alias: normalized }] : [];
   })).sort((a, b) => {
     const aGeneric = a.family === families[0] ? 1 : 0;
@@ -70,10 +68,44 @@ export function relatedJobTitles(query: string): string[] {
     return aGeneric - bGeneric || b.alias.length - a.alias.length;
   });
 
-  const matched = matches[0];
+  return matches[0];
+}
+
+function remainingWords(cleaned: string, alias: string) {
+  return cleaned.replace(alias, ' ')
+    .replace(/\bsoftware (?:development engineer|engineer|developer|engineering)\b/g, ' ')
+    .replace(/\b(?:developers?|engineers?|engineer|engineering|designer|programmer)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+const knownTechnology = /^(python|java|javascript|typescript|golang|ruby|rust|kotlin|swift|sql|c\+\+|c#)(?: (intern|internship|junior|senior))?$/;
+const knownQualifiers = new Set([
+  'python', 'java', 'javascript', 'typescript', 'golang', 'ruby', 'rust', 'kotlin', 'swift', 'sql',
+  'c++', 'c#', 'node.js', 'node', 'react', 'angular', 'vue', 'dotnet', '.net', 'php', 'html', 'css',
+  'aws', 'azure', 'gcp', 'kubernetes', 'docker', 'remote', 'onsite', 'hybrid',
+  'math', 'maths', 'mathematics', 'english', 'biology', 'chemistry', 'physics', 'history', 'geography',
+]);
+
+// Null means the title needs the hybrid AI path. An empty array is a valid response
+// for empty input, distinct from an unrecognized job title.
+export function predefinedRelatedTitles(query: string): string[] | null {
+  const cleaned = normalizeJobTitle(query);
+  if (!cleaned) return [];
+  if (knownTechnology.test(cleaned) || cleaned === 'designer') return relatedJobTitles(query);
+  const matched = findRoleFamily(cleaned);
+  if (!matched) return null;
+  const specialty = remainingWords(cleaned, matched.alias).replace(modifiers, '').trim().split(/\s+/).filter(Boolean);
+  return specialty.every(word => knownQualifiers.has(word)) ? relatedJobTitles(query) : null;
+}
+
+export function relatedJobTitles(query: string): string[] {
+  const cleaned = normalizeJobTitle(query);
+  if (!cleaned) return [];
+  const matched = findRoleFamily(cleaned);
+
   if (!matched) {
     // General titles still benefit from common interchangeable role suffixes.
-    const technology = cleaned.match(/^(python|java|javascript|typescript|golang|ruby|rust|kotlin|swift|sql|c\+\+|c#)(?: (intern|internship|junior|senior))?$/);
+    const technology = cleaned.match(knownTechnology);
     if (technology) {
       const [,, qualification] = technology;
       const skill = format(technology[1]);
@@ -97,10 +129,7 @@ export function relatedJobTitles(query: string): string[] {
     return alternatives[role[1]].map(word => format(cleaned.replace(role[0], word)));
   }
 
-  const remainder = cleaned.replace(matched.alias, ' ')
-    .replace(/\bsoftware (?:development engineer|engineer|developer|engineering)\b/g, ' ')
-    .replace(/\b(?:developers?|engineers?|engineer|engineering|designer|programmer)\b/g, ' ')
-    .replace(/\s+/g, ' ').trim();
+  const remainder = remainingWords(cleaned, matched.alias);
   const foundModifiers = [...remainder.matchAll(modifiers)].map(match => match[0]);
   const specialty = remainder.replace(modifiers, '').replace(/\s+/g, ' ').trim();
   const internship = foundModifiers.some(word => ['intern', 'internship', 'trainee', 'apprentice'].includes(word));
@@ -114,7 +143,7 @@ export function relatedJobTitles(query: string): string[] {
         /\bassociate\b/i.test(title)) return [];
     // Preserve role-specific technologies and experience qualifiers.
     const candidate = [format(prefix.join(' ')), format(specialty), title, format(suffix.join(' '))].filter(Boolean).join(' ');
-    const key = normalize(candidate);
+    const key = normalizeJobTitle(candidate);
     if (seen.has(key)) return [];
     seen.add(key);
     return [candidate];

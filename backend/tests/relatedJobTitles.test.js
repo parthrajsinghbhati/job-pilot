@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { relatedJobTitles } = require('../dist/services/relatedJobTitles');
+const { relatedJobTitles, predefinedRelatedTitles } = require('../dist/services/relatedJobTitles');
 
 test('SDE expands into distinct equivalent and related software job titles', () => {
   const related = relatedJobTitles('SDE');
@@ -24,4 +24,13 @@ test('the original query is excluded and arbitrary strings produce no fabricated
   assert.ok(!relatedJobTitles('software engineer').some(title => title.toLowerCase() === 'software engineer'));
   assert.deepEqual(relatedJobTitles('  '), []);
   assert.deepEqual(relatedJobTitles('qzxw'), []);
+});
+
+test('common titles use mappings while uncommon specialties are delegated to AI', () => {
+  for (const query of ['SDE', 'Software Engineer Intern', 'Senior Frontend Engineer', 'Java Developer', 'Python Intern', 'UI/UX Designer']) {
+    assert.ok(predefinedRelatedTitles(query)?.length, query);
+  }
+  for (const query of ['Bioinformatics Scientist', 'Robotics Perception Engineer', 'Web Application Programmer', 'Salesforce Developer']) {
+    assert.equal(predefinedRelatedTitles(query), null, query);
+  }
 });

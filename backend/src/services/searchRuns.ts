@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type SearchRun } from '@prisma/client';
 import { DEMO_MODE, JOB_SOURCE } from '../config';
-import { relatedJobTitles } from './relatedJobTitles';
+import { hybridTitleSuggestions, suggestionsSchema } from './hybridTitleSuggestions';
 import { searchTerms } from './searchMatching';
 import { apifyEnabled, searchApify } from './apifyService';
 import { searchYouth4work } from './youth4workService';
@@ -240,8 +240,7 @@ function showingRelatedTitle(query: string) {
   return `Showing related postings for "${query}".`;
 }
 
-async function searchRelatedPostings(run: SearchRun, input: SearchInput, foundBefore: number) {
-  const related = relatedJobTitles(input.query);
+async function searchRelatedPostings(run: SearchRun, input: SearchInput, foundBefore: number, related: string[]) {
   const attempts: SearchAttempt[] = [];
   const previous = new Set([searchTerms(input.query).sort().join(' ')]);
   const found = () => foundBefore + attempts.reduce((total, attempt) => total + attempt.found, 0);
@@ -254,7 +253,7 @@ async function searchRelatedPostings(run: SearchRun, input: SearchInput, foundBe
     if (!DEMO_MODE && previous.has(key)) continue;
     previous.add(key);
     if (attempts.length >= (DEMO_MODE ? related.length : 3)) break;
-    await updateRun(run, { message: checkingRelatedTitle(query) });
+    await updateRun(run, { message: checkingRelatedTitle(query), related_query: query });
     const attempt = await (DEMO_MODE ? searchLinkedIn : searchEmployerBoards)(run, { ...input, query }, found());
     attempts.push(attempt);
     if (foundResults(attempt)) return { query, attempts };
@@ -262,7 +261,7 @@ async function searchRelatedPostings(run: SearchRun, input: SearchInput, foundBe
 
   if (!DEMO_MODE && JOB_SOURCE !== 'ashby' && input.work_mode === 'any' && related.length) {
     const query = related[0];
-    await updateRun(run, { message: checkingRelatedTitle(query) });
+    await updateRun(run, { message: checkingRelatedTitle(query), related_query: query });
     const attempt = await searchIndiaJobs(run, { ...input, query }, found());
     attempts.push(attempt);
     if (foundResults(attempt)) return { query, attempts };
@@ -274,6 +273,10 @@ async function runSearch(run: SearchRun) {
   try {
     const start = Date.now();
     const input = searchSchema.parse(run);
+    const storedSuggestions = suggestionsSchema.safeParse(run.related_suggestions);
+    const suggestionsPromise = storedSuggestions.success
+      ? Promise.resolve(storedSuggestions.data)
+      : hybridTitleSuggestions(input.query, !DEMO_MODE);
     const employerFirst = JOB_SOURCE === 'auto' || JOB_SOURCE === 'ashby';
     const first = await (employerFirst ? searchEmployerBoards : searchLinkedIn)(run, input, 0);
     const attempts = [first];
@@ -299,24 +302,29 @@ async function runSearch(run: SearchRun) {
       where: { run_id: run.id }, select: { job_id: true },
     });
     let jobs = await getSavedJobs();
+    const suggestions = await suggestionsPromise;
+    await updateRun(run, { related_suggestions: suggestions });
     const recoveredTitle = run.attempts > 1 && jobs.length
-      ? relatedJobTitles(input.query).find(title =>
+      ? run.related_query ?? suggestions.titles.find(title =>
           run.message === checkingRelatedTitle(title) || run.message === showingRelatedTitle(title),
         )
       : undefined;
     let relatedQuery: string | null = recoveredTitle ?? null;
-    if (jobs.length === 0 && relatedJobTitles(input.query).length > 0) {
+    if (jobs.length === 0 && suggestions.titles.length > 0) {
       await updateRun(run, {
         message: 'No usable postings returned. Checking related job titles.',
         lease_until: new Date(Date.now() + leaseMs),
       });
-      const result = await searchRelatedPostings(run, input, count('found'));
+      const result = await searchRelatedPostings(run, input, count('found'), suggestions.titles);
       attempts.push(...result.attempts);
       relatedQuery = result.query;
       if (relatedQuery) {
         jobs = await getSavedJobs();
-        await updateRun(run, { message: showingRelatedTitle(relatedQuery) });
       }
+      await updateRun(run, {
+        related_query: relatedQuery,
+        message: relatedQuery ? showingRelatedTitle(relatedQuery) : null,
+      });
     }
     const sourcesMs = Date.now() - start;
     const sourceWarnings = [...new Set(attempts.flatMap(attempt => attempt.warnings))];

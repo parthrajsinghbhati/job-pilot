@@ -96,6 +96,8 @@ model SearchRun {
   posted      String
   status      SearchStatus @default(queued)
   message     String?
+  related_suggestions Json?
+  related_query String?
   found       Int          @default(0)
   saved       Int          @default(0)
   scored      Int          @default(0)
